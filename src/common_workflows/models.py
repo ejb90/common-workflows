@@ -45,6 +45,33 @@ class _Spec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+def _duration(value: object, info: ValidationInfo) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, timedelta):
+        value = value.total_seconds()
+    if isinstance(value, str):
+        match = re.fullmatch(r"(?:(\d+)-)?(\d+):([0-5]\d):([0-5]\d)", value)
+        if match:
+            days, hours, minutes, seconds = map(int, match.groups("0"))
+            if match[1] and hours >= 24:
+                raise ValueError("hours must be below 24 with a day prefix")
+            value = ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+        elif re.fullmatch(r"\d+(?:\.\d+)?", value):
+            value = float(value)
+        else:
+            raise ValueError("expected seconds, HH:MM:SS or D-HH:MM:SS")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value <= 0
+        or (isinstance(value, float) and not math.isfinite(value))
+    ):
+        raise ValueError("wallclock must be positive and finite")
+    # A fractional site limit must never be rounded up to admit a longer job.
+    return math.floor(value) if info.field_name == "max_wallclock" else math.ceil(value)
+
+
 class BashScheduler(_Spec):
     """Local Bash profile. Durations round up to whole seconds."""
 
@@ -52,32 +79,111 @@ class BashScheduler(_Spec):
     backend: Literal["bash"] = "bash"
     wallclock: int | None = None
 
-    @field_validator("wallclock", mode="before")
+    _seconds = field_validator("wallclock", mode="before")(_duration)
+
+
+PositiveCount = Annotated[int, Field(strict=True, gt=0)]
+SlurmName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")]
+
+
+class SlurmScheduler(_Spec):
+    """Uniform Slurm allocation. Times are seconds, memory uses Slurm's default MiB.
+
+    The site capacities constrain the request locally. With only a task count
+    supplied, use a single node. With only a node count, use one task per node.
+    """
+
+    name: str = Field(default="slurm", min_length=1)
+    backend: Literal["slurm"] = "slurm"
+    nodes: PositiveCount = 1
+    ntasks: PositiveCount = 1
+    ntasks_per_node: PositiveCount = 1
+    cpus_per_task: PositiveCount = 1
+    cpus_per_node: PositiveCount | None = None
+    memory_per_node_mb: PositiveCount | None = None
+    memory_per_cpu_mb: PositiveCount | None = None
+    max_memory_per_node_mb: PositiveCount | None = None
+    wallclock: int | None = None
+    max_wallclock: int | None = None
+    partition: SlurmName | None = None
+    account: SlurmName | None = None
+    array: StrictBool = True
+    max_array_size: PositiveCount = 1000
+    array_parallelism: PositiveCount | None = None
+
+    _seconds = field_validator("wallclock", "max_wallclock", mode="before")(_duration)
+
+    @field_validator("wallclock")
     @classmethod
-    def _duration(cls, value: object) -> int | None:
-        if value is None:
-            return None
-        if isinstance(value, timedelta):
-            value = value.total_seconds()
-        if isinstance(value, str):
-            match = re.fullmatch(r"(?:(\d+)-)?(\d+):([0-5]\d):([0-5]\d)", value)
-            if match:
-                days, hours, minutes, seconds = map(int, match.groups("0"))
-                if match[1] and hours >= 24:
-                    raise ValueError("hours must be below 24 with a day prefix")
-                value = ((days * 24 + hours) * 60 + minutes) * 60 + seconds
-            elif re.fullmatch(r"\d+(?:\.\d+)?", value):
-                value = float(value)
-            else:
-                raise ValueError("expected seconds, HH:MM:SS or D-HH:MM:SS")
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or value <= 0
-            or (isinstance(value, float) and not math.isfinite(value))
+    def _round_minutes(cls, value: int | None) -> int | None:
+        return None if value is None else ((value + 59) // 60) * 60
+
+    @model_validator(mode="before")
+    @classmethod
+    def _layout(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        # Leave invalid fields untouched so strict validation identifies them.
+        fields = ("nodes", "ntasks_per_node", "ntasks")
+        if any(not isinstance(value[k], int) or value[k] <= 0 for k in fields if k in value):
+            return value
+        nodes = value.get("nodes", 1)
+        per_node = value.get("ntasks_per_node", 1)
+        if "ntasks" not in value:
+            return {**value, "ntasks": nodes * per_node}
+        total = value["ntasks"]
+        if "nodes" not in value and "ntasks_per_node" in value:
+            if total % per_node:
+                raise ValueError("ntasks must be divisible by ntasks_per_node")
+            return {**value, "nodes": total // per_node}
+        if "ntasks_per_node" not in value:
+            if total % nodes:
+                raise ValueError("ntasks must be divisible by nodes")
+            return {**value, "ntasks_per_node": total // nodes}
+        if total != nodes * per_node:
+            raise ValueError("ntasks must equal nodes times ntasks_per_node")
+        return value
+
+    @model_validator(mode="after")
+    def _limits(self) -> Self:
+        cpus = self.ntasks_per_node * self.cpus_per_task
+        if self.cpus_per_node is not None and cpus > self.cpus_per_node:
+            raise ValueError(f"requested {cpus} CPUs per node exceeds cpus_per_node")
+        if self.memory_per_cpu_mb and self.memory_per_node_mb:
+            raise ValueError("memory_per_cpu_mb and memory_per_node_mb are mutually exclusive")
+        memory = self.memory_per_node_mb or cpus * (self.memory_per_cpu_mb or 0)
+        if self.max_memory_per_node_mb is not None and memory > self.max_memory_per_node_mb:
+            raise ValueError(f"requested {memory} MiB per node exceeds max_memory_per_node_mb")
+        if self.max_wallclock is not None and (
+            self.wallclock is None or self.wallclock > self.max_wallclock
         ):
-            raise ValueError("wallclock must be positive and finite")
-        return math.ceil(value)
+            raise ValueError("specify a wallclock within max_wallclock after minute rounding")
+        if self.array_parallelism is not None and not self.array:
+            raise ValueError("array_parallelism requires array=true")
+        return self
+
+    def sbatch_args(self) -> list[str]:
+        """Return resource options only. The dispatcher sets job and array identity."""
+        flags = [
+            f"--nodes={self.nodes}",
+            f"--ntasks={self.ntasks}",
+            f"--ntasks-per-node={self.ntasks_per_node}",
+            f"--cpus-per-task={self.cpus_per_task}",
+        ]
+        if self.wallclock is not None:
+            flags.append(f"--time={self.wallclock // 60}")
+        for key, value in (
+            ("partition", self.partition),
+            ("account", self.account),
+            ("mem", self.memory_per_node_mb),
+            ("mem-per-cpu", self.memory_per_cpu_mb),
+        ):
+            if value is not None:
+                flags.append(f"--{key}={value}")
+        return flags
+
+
+Scheduler = Annotated[BashScheduler | SlurmScheduler, Field(discriminator="backend")]
 
 
 class Input(_Spec):
@@ -129,7 +235,14 @@ class Step(_Spec, ABC):
     path: RelativePath | None = None
     inputs: list[Input] = Field(default_factory=list)
     outputs: list[Output] = Field(default_factory=list)
-    scheduler: BashScheduler | None = None
+    scheduler: Scheduler | None = None
+
+    @field_validator("scheduler", mode="before")
+    @classmethod
+    def _profile(cls, value: object) -> object:
+        if isinstance(value, dict) and "backend" not in value:
+            return BashScheduler.model_validate(value)
+        return value
 
     @property
     def address_key(self) -> str:
@@ -240,14 +353,20 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
     root = Workflow.model_validate(workflow.model_dump())
     steps: dict[str, Task | Workflow] = {}
 
+    implicit: list[str] = []
+
     def visit(
-        node: Task | Workflow, prefix: str, base: Path, inherited: BashScheduler
+        node: Task | Workflow, prefix: str, base: Path, inherited: Scheduler | None
     ) -> Task | Workflow:
         key = node.address_key
         address = prefix + key
         directory = base / (node.path or key)
         scheduler = node.scheduler or inherited
-        occurrence = node.model_copy(update={"key": key, "path": directory, "scheduler": scheduler})
+        if isinstance(node, Task) and scheduler is None:
+            implicit.append(address)
+        occurrence = node.model_copy(
+            update={"key": key, "path": directory, "scheduler": scheduler or BashScheduler()}
+        )
         steps[address] = occurrence
         if isinstance(occurrence, Workflow):
             occurrence.tasks[:] = [
@@ -255,16 +374,27 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
             ]
         return occurrence
 
-    visit(root, "", Path(), BashScheduler())
+    visit(root, "", Path(), None)
+    if implicit and any(
+        isinstance(s, Task) and isinstance(s.scheduler, SlurmScheduler) for s in steps.values()
+    ):
+        raise ValueError(
+            "Slurm workflows require an explicit BashScheduler for local tasks to avoid "
+            f"accidental execution on the login node: {', '.join(implicit)}"
+        )
     if check_producers:
         _check_dependencies(steps)
     return steps
 
 
 def warnings_for(workflow: Workflow) -> list[str]:
-    """Report policies whose permissive success threshold is overridden by stop."""
-    return [
-        f"{address}: stop on failure overrides success={step.success}"
-        for address, step in resolve(workflow).items()
-        if isinstance(step, Workflow) and step.failure == "stop" and step.success != "all"
-    ]
+    """Report conflicting workflow settings."""
+    warnings = []
+    for address, step in resolve(workflow).items():
+        if not isinstance(step, Workflow):
+            continue
+        if step.failure == "stop" and step.success != "all":
+            warnings.append(f"{address}: stop on failure overrides success={step.success}")
+        if step.mode == "serial" and step.max_parallel and step.max_parallel > 1:
+            warnings.append(f"{address}: serial groups ignore max_parallel={step.max_parallel}")
+    return warnings

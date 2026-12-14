@@ -9,11 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
+from . import batch, slurm
 from .engine import TERMINAL, Steps, boundary
 from .files import check_inputs, copy_reused, stage, verify
 from .local import drain
 from .models import Workflow, resolve, warnings_for
-from .store import Row, Store, rows, run_row
+from .store import Row, Store, rows, run_row, uses_slurm
 
 
 @dataclass(frozen=True)
@@ -127,13 +128,14 @@ def conduct(
     workflow: Workflow,
     *,
     directory: Path | None = None,
+    shared_directory: Path | None = None,
     jobs: int = 4,
     stop_after: str | None = None,
     prior: Path | None = None,
     start_at: str | None = None,
     origins: Mapping[str, str] | None = None,
 ) -> Run:
-    """Validate, save a new run and wait until it settles or needs intervention."""
+    """Run local tasks and hand off eligible Slurm jobs. Use reconcile to advance batch work."""
     steps = resolve(workflow)
     validate_boundaries(steps, start_at, stop_after, prior)
     if jobs < 1 or not shutil.which("bash"):
@@ -141,15 +143,35 @@ def conduct(
     for warning in warnings_for(workflow):
         warnings.warn(warning, stacklevel=2)
     path = (directory or Path(".common-workflows") / uuid4().hex).resolve()
+    shared = shared_directory.resolve() if shared_directory else None
+    if uses_slurm(steps):
+        if shared is None:
+            raise ValueError(
+                "Slurm requires a new shared_directory (--shared-directory) visible at the same path on all nodes"
+            )
+        if path.is_relative_to(shared) or shared.is_relative_to(path):
+            raise ValueError("Use separate directories for local SQLite and shared work")
+        slurm.preflight()
+    elif shared:
+        raise ValueError("shared_directory requires at least one Slurm task")
     old = Store(prior) if prior is not None else None
-    if old and path.is_relative_to(old.directory):
-        raise ValueError("Fork outside the prior run directory")
+    if old:
+        old.check_mount()
+        for candidate in (path, shared):
+            if candidate and any(
+                candidate.is_relative_to(base) for base in (old.directory, old.shared) if base
+            ):
+                raise ValueError("Fork outside the prior run directories")
+    if shared and shared.exists():
+        raise FileExistsError(f"Shared directory already exists: {shared}")
     evidence = validate_reuse(old, steps, start_at) if old and start_at else {}
     path.mkdir(mode=0o700, parents=True, exist_ok=False)
-    work = path / "work"
+    if shared:
+        shared.mkdir(mode=0o700, parents=True, exist_ok=False)
+    work = (shared or path) / "work"
     work.mkdir()
     reused = _reuse(old, steps, start_at, work, evidence) if old and start_at else {}
-    db = Store(path, create=True)
+    db = Store(path, create=True, shared=shared)
     db.initialize(
         workflow, steps, origins or {}, stop_after, _handle(old).id if old else None, reused
     )
@@ -161,6 +183,9 @@ def resume(directory: Path, *, jobs: int = 4) -> Run:
     if jobs < 1:
         raise ValueError("jobs must be positive")
     db = Store(directory)
+    db.check_mount()
+    if db.shared:
+        slurm.preflight()
     with db.read() as c:
         if run_row(c)["status"] != "paused":
             raise ValueError("Expected a paused run")
@@ -182,4 +207,6 @@ def cancel(directory: Path) -> Run:
     with db.write() as c:
         if run_row(c)["status"] not in TERMINAL:
             db.decide(c, cancel=True)
+    if db.shared:
+        batch.cancel_jobs(db)
     return _handle(db)

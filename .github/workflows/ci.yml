@@ -1,4 +1,4 @@
-name: Local workflows
+name: Workflow checks
 on: [push, pull_request]
 permissions:
   contents: read
@@ -26,3 +26,5 @@ jobs:
         run: |
           uvx --no-cache --isolated --from dist/*.whl common-workflows conduct examples/local.yaml --directory demo
           test "$(cat demo/work/demo/total/answer.txt)" = 13
+          uvx --no-cache --isolated --from dist/*.whl common-workflows conduct examples/slurm.yaml --dry-run > preview.json
+          grep -q -- "--array=0-2%2" preview.json

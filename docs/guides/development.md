@@ -19,6 +19,7 @@ Open the local address printed by MkDocs. Changes to pages in `docs/` trigger a 
 | Which step can run next? | `engine.py` | Apply policies and propagate child outcomes to ancestors |
 | How does an action start? | `store.py`, `local.py` | Claim a pending step in SQLite, commit, then dispatch outside the transaction |
 | How does a task finish? | `local.py`, `files.py` | Save the exit receipt, mediate the result and verify declared outputs |
+| How are Slurm jobs submitted? | `arrays.py`, `batch.py`, `slurm.py` | Freeze eligible siblings, submit once and reconcile each result against scheduler evidence |
 | What does the operator see? | `cli.py` | Format states, events and diagnostics for the terminal |
 
 For example, when a command exits with zero, the callback requests verification. A missing required file can still fail the task. A repeated callback sees the updated state and leaves the existing decision in place. The [recovery guide](recovery.md) explains how to inspect this evidence.

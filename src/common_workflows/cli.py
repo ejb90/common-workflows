@@ -1,4 +1,4 @@
-"""Operator commands for local runs."""
+"""Operator commands for local and Slurm runs."""
 
 import json
 from pathlib import Path
@@ -11,8 +11,8 @@ from rich.text import Text
 from rich.tree import Tree
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import api, local
-from .models import Task, resolve, warnings_for
+from . import api, batch, local, slurm
+from .models import SlurmScheduler, Task, resolve, warnings_for
 from .specification import load_spec
 from .store import Store
 
@@ -21,20 +21,27 @@ class Commands(click.Group):
     def invoke(self, ctx: click.Context) -> Any:
         try:
             return super().invoke(ctx)
-        except (ValueError, OSError, SQLAlchemyError) as exc:
+        except (ValueError, OSError, SQLAlchemyError, slurm.SchedulerError) as exc:
             raise click.ClickException(str(exc)) from exc
 
 
 @click.group(cls=Commands)
 def main() -> None:
-    """Run trusted local Bash workflows."""
+    """Run trusted Bash and Slurm workflows."""
 
 
 def report(run: api.Run) -> None:
     click.echo(f"{run.status}  {run.id}  {run.directory}")
-    for a, r in api.inspect_run(run.directory)["steps"].items():
+    info = api.inspect_run(run.directory)
+    for a, r in info["steps"].items():
         if r["state"] == "failed":
             click.echo(f"{a}: {r['detail'] or 'failed'}", err=True)
+    if run.status == "running" and info.get("shared_directory"):
+        for a, r in info["steps"].items():
+            if r["job_id"] and r["state"] in batch.IN_FLIGHT:
+                click.echo(f"{a}  Slurm {r['job_id']}")
+        click.echo("Run reconcile --apply on the submission host to advance the workflow.")
+        return
     if run.status not in {"succeeded", "paused"}:
         raise click.ClickException("Run did not succeed. Inspect with viz or reconcile.")
 
@@ -46,6 +53,11 @@ run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=Tru
 @main.command()
 @click.argument("files", nargs=-1, required=True, type=click.Path(path_type=Path))
 @click.option("--directory", type=click.Path(path_type=Path), help="New run directory.")
+@click.option(
+    "--shared-directory",
+    type=click.Path(path_type=Path),
+    help="New shared Slurm workspace, separate from the local run database.",
+)
 @click.option("--dry-run", is_flag=True)
 @click.option("--prior", type=click.Path(path_type=Path))
 @click.option("--start-at")
@@ -54,6 +66,7 @@ run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=Tru
 def conduct(
     files: tuple[Path, ...],
     directory: Path | None,
+    shared_directory: Path | None,
     dry_run: bool,
     prior: Path | None,
     start_at: str | None,
@@ -73,8 +86,19 @@ def conduct(
                     "workflow": next(iter(steps.values())).model_dump(mode="json"),
                     "origins": origins,
                     "warnings": warnings_for(workflow),
+                    "array_candidates": batch.preview_arrays(steps),
+                    "slurm": {
+                        a: {
+                            "sbatch_args": s.scheduler.sbatch_args(),
+                            "array": s.scheduler.array,
+                            "array_parallelism": s.scheduler.array_parallelism,
+                            "max_array_size": s.scheduler.max_array_size,
+                        }
+                        for a, s in steps.items()
+                        if isinstance(s, Task) and isinstance(s.scheduler, SlurmScheduler)
+                    },
                     "scripts": {
-                        a: local.render(s) for a, s in steps.items() if isinstance(s, Task)
+                        a: batch.render(s) for a, s in steps.items() if isinstance(s, Task)
                     },
                 },
                 indent=2,
@@ -86,6 +110,7 @@ def conduct(
         api.conduct(
             workflow,
             directory=directory,
+            shared_directory=shared_directory,
             jobs=jobs,
             prior=prior,
             start_at=start_at,
@@ -115,7 +140,13 @@ def viz(directory: Path, as_json: bool, timeline: bool, as_table: bool) -> None:
         click.echo(json.dumps(data))
     elif as_table:
         table = Table(
-            "Address", "State", "Exit", "Attempt", "Detail", title=f"Run {data['status']}"
+            "Address",
+            "State",
+            "Exit",
+            "Attempt",
+            "Slurm job",
+            "Detail",
+            title=f"Run {data['status']}",
         )
         for a, r in data["steps"].items():
             detail = r["detail"] or ("reused" if r["reused"] else "")
@@ -124,6 +155,7 @@ def viz(directory: Path, as_json: bool, timeline: bool, as_table: bool) -> None:
                 r["state"],
                 str(r["exit_code"]) if r["exit_code"] is not None else "—",
                 r["attempt"],
+                r.get("job_id") or "—",
                 Text(detail),
             )
         Console().print(table)
@@ -136,6 +168,8 @@ def viz(directory: Path, as_json: bool, timeline: bool, as_table: bool) -> None:
         for a, r in data["steps"].items():
             parent, _, name = a.rpartition("/")
             label = f"{name}  {r['state']}  {r['attempt']}  {r['detail'] or ''}"
+            if r.get("job_id"):
+                label += f"  Slurm {r['job_id']} {r['scheduler_state']}"
             nodes[a] = nodes[parent].add(Text(label))
         Console().print(root)
 

@@ -1,0 +1,214 @@
+"""Submission-host decisions for Slurm. Compute nodes only write files."""
+
+from pathlib import Path
+from uuid import uuid4
+
+from . import arrays, slurm
+from .engine import Steps
+from .models import SlurmScheduler, Task
+from .store import Row, Store, record, rows, status, step_row, update
+
+IN_FLIGHT = {"submitted", "running", "submitting"}
+FAILED = {
+    "BOOT_FAIL",
+    "CANCELLED",
+    "DEADLINE",
+    "FAILED",
+    "NODE_FAIL",
+    "OUT_OF_MEMORY",
+    "PREEMPTED",
+    "REVOKED",
+    "TIMEOUT",
+}
+
+
+def render(task: Task) -> str:
+    return "#!/usr/bin/env bash\nset -eo pipefail\n" + "\n".join(task.commands) + "\n"
+
+
+def preview_arrays(steps: Steps) -> list[Row]:
+    """Show possible packs before staging, independent of completion order."""
+    addresses = [
+        a
+        for a, s in steps.items()
+        if isinstance(s, Task) and isinstance(s.scheduler, SlurmScheduler)
+    ]
+    candidates = []
+    for members in arrays.group(steps, addresses):
+        if len(members) > 1:
+            profile = steps[members[0]].scheduler
+            assert isinstance(profile, SlurmScheduler)
+            candidates.append(
+                {"addresses": members, "argument": slurm.array_argument(profile, len(members))}
+            )
+    return candidates
+
+
+def _claim(db: Store) -> list[Row]:
+    """Commit one batch and freeze its ordinals before writing the dispatch script."""
+    with db.write() as c:
+        if status(c) != "running":
+            return []
+        ready = {
+            r["address"]: dict(r)
+            for r in c.exec_driver_sql(
+                "SELECT * FROM steps WHERE state='executable' AND backend='slurm' ORDER BY ordinal"
+            ).mappings()
+        }
+        if not ready:
+            return []
+        selected = arrays.group(db.steps, list(ready))[0]
+        token = "cw-" + uuid4().hex
+        for i, a in enumerate(selected):
+            update(
+                c, a, "submitting", batch_token=token, array_index=i if len(selected) > 1 else None
+            )
+        return [step_row(c, a) for a in selected]
+
+
+def _prepare(db: Store, batch: list[Row]) -> Path:
+    assert db.shared
+    entries = []
+    for row in batch:
+        step = db.steps[row["address"]]
+        assert isinstance(step, Task) and step.path
+        entries.append((row["address"], row["attempt"], db.workspace / step.path, render(step)))
+    return arrays.write_batch(db.shared, batch[0]["batch_token"], entries)
+
+
+def _reject(db: Store, batch: list[Row], reason: str) -> None:
+    with db.write() as c:
+        for row in batch:
+            a = row["address"]
+            if step_row(c, a)["state"] == "submitting":
+                update(c, a, "cancelled" if status(c) == "cancelling" else "failed", detail=reason)
+        db.decide(c)
+
+
+def dispatch(db: Store) -> bool:
+    """Submit at most one batch. A missing acknowledgement never triggers a retry."""
+    batch = _claim(db)
+    if not batch:
+        return False
+    first = batch[0]
+    profile = db.steps[first["address"]].scheduler
+    assert isinstance(profile, SlurmScheduler)
+    try:
+        script = _prepare(db, batch)
+    except (ValueError, OSError) as exc:
+        _reject(db, batch, str(exc))
+        return True
+    with db.read() as c:
+        allowed = status(c) == "running" and all(
+            step_row(c, r["address"])["state"] == "submitting" for r in batch
+        )
+    if not allowed:
+        _reject(db, batch, "Submission withdrawn")
+        return True
+    try:
+        job = slurm.submit(profile, script, first["batch_token"], len(batch))
+    except slurm.RejectedError as exc:
+        _reject(db, batch, str(exc))
+        return True
+    except slurm.SchedulerError as exc:
+        with db.write() as c:
+            for r in batch:
+                record(c, r["address"], "unresolved", str(exc))
+        raise slurm.SchedulerError(
+            f"Unconfirmed submission {first['batch_token']} in {db.directory}: {exc}"
+        ) from exc
+
+    with db.write() as c:
+        for r in batch:
+            a = r["address"]
+            job_id = job if len(batch) == 1 else f"{job}_{r['array_index']}"
+            if step_row(c, a)["state"] == "submitting":
+                update(c, a, "submitted", job_id=job_id, scheduler_state="SUBMITTED")
+                record(c, a, "slurm", job_id)
+        cancelling = status(c) == "cancelling"
+    if cancelling:
+        cancel_jobs(db)
+    return True
+
+
+def cancel_jobs(db: Store) -> None:
+    """A cancellation request is not a terminal observation."""
+    with db.read() as c:
+        jobs = [r for r in rows(c).values() if r.get("job_id") and r["state"] in IN_FLIGHT]
+    # Each allocation belongs to this run. Cancel once per allocation, including
+    # pending elements Slurm has not yet split out into standalone job records.
+    allocations: dict[tuple[str, str], list[Row]] = {}
+    for r in jobs:
+        key = (r["job_id"].split("_")[0], r["batch_token"])
+        allocations.setdefault(key, []).append(r)
+    errors = []
+    for (job, token), members in allocations.items():
+        try:
+            slurm.cancel(job, token=token)
+        except slurm.SchedulerError as exc:
+            errors.append(str(exc))
+            continue
+        with db.write() as c:
+            for r in members:
+                record(c, r["address"], "cancel_requested", r["job_id"])
+    if errors:
+        raise slurm.SchedulerError("; ".join(errors))
+
+
+def _exit_code(shared: Path, attempt: str) -> int | None:
+    try:
+        code = int((shared / "attempts" / attempt / "exit").read_text())
+    except (OSError, ValueError):
+        return None
+    return code if 0 <= code <= 255 else None
+
+
+def inspect_batch(
+    db: Store, current: dict[str, Row], *, apply: bool, fail_attempt: str | None
+) -> list[str]:
+    """Require positive terminal evidence. Never infer success from an empty queue."""
+    assert db.shared
+    tasks = [r for r in current.values() if r["backend"] == "slurm" and r["state"] in IN_FLIGHT]
+    ids = [r["job_id"] for r in tasks if r["job_id"]]
+    observations = slurm.inspect_jobs(ids) if ids else {}
+    report = []
+    for r in tasks:
+        a, attempt = r["address"], r["attempt"]
+        job = r["job_id"]
+        observed = observations.get(job)
+        code = _exit_code(db.shared, attempt)
+        state = r["state"]
+        detail = None
+        if observed in FAILED:
+            state = "failed"
+            detail = f"Slurm {observed}"
+        elif observed == "COMPLETED" and code is not None:
+            state = "verify" if code == 0 else "failed"
+            detail = f"Bash exited {code}" if code else None
+        elif not observed or observed == "COMPLETED":
+            if attempt == fail_attempt:
+                state = "failed"
+                detail = "Operator confirmed interrupted attempt"
+            else:
+                report.append(
+                    f"{a}: unresolved {job or r['batch_token']} attempt {attempt}, "
+                    f"Slurm {observed or 'unknown'}, receipt {code}"
+                )
+                continue
+        elif observed == "RUNNING":
+            state = "running"
+        report.append(f"{a}: Slurm {job} {observed or 'unknown'} → {state}")
+        if not apply:
+            continue
+        with db.write() as c:
+            latest = step_row(c, a)
+            if latest["state"] != r["state"] or latest["job_id"] != job:
+                continue
+            if state in {"verify", "failed"}:
+                if status(c) == "cancelling":
+                    state = "cancelled"
+                update(c, a, state, scheduler_state=observed, exit_code=code, detail=detail)
+                db.decide(c, a)
+            elif latest["scheduler_state"] != observed:
+                update(c, a, state, scheduler_state=observed)
+    return report

@@ -17,7 +17,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool
 
 from .engine import PENDING, Steps, advance
-from .models import Workflow, resolve
+from .models import SlurmScheduler, Task, Workflow, resolve
 
 type Row = dict[str, Any]
 
@@ -26,12 +26,18 @@ def digest(data: str) -> str:
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+def uses_slurm(steps: Steps) -> bool:
+    return any(
+        isinstance(s, Task) and isinstance(s.scheduler, SlurmScheduler) for s in steps.values()
+    )
+
+
 def snapshot(workflow: Workflow, origins: Mapping[str, str], steps: Steps) -> str:
     return json.dumps(
         {
             "version": 1,
             "package": "0.1.0",
-            "adapter": "bash-1",
+            "adapter": "slurm-1" if uses_slurm(steps) else "bash-1",
             "workflow": workflow.model_dump(mode="json"),
             "origins": origins,
             "resolved": next(iter(steps.values())).model_dump(mode="json"),
@@ -44,7 +50,10 @@ def decode(data: str, checksum: str) -> tuple[Workflow, Steps]:
     if digest(data) != checksum:
         raise ValueError("Snapshot checksum mismatch")
     fields = json.loads(data)
-    if (fields["version"], fields["adapter"], fields["package"]) != (1, "bash-1", "0.1.0"):
+    if (fields["version"], fields["package"]) != (1, "0.1.0") or fields["adapter"] not in {
+        "bash-1",
+        "slurm-1",
+    }:
         raise ValueError("Incompatible workflow snapshot")
     workflow = Workflow.model_validate(fields["workflow"])
     steps = resolve(workflow)
@@ -86,9 +95,9 @@ def update(c: Connection, a: str, state: str, **fields: Any) -> None:
 
 
 class Store:
-    def __init__(self, directory: Path, *, create: bool = False):
+    def __init__(self, directory: Path, *, create: bool = False, shared: Path | None = None):
         self.directory = directory.resolve()
-        self.workspace = self.directory / "work"
+        self.shared = shared
         db = self.directory / "run.sqlite"
         if not create and not db.is_file():
             raise ValueError(f"No run at {directory}")
@@ -113,6 +122,18 @@ class Store:
             with self.read() as c:
                 row = run_row(c)
             self.workflow, self.steps = decode(row["snapshot"], row["digest"])
+            self.shared = Path(row["shared_directory"]) if row.get("shared_directory") else None
+            if uses_slurm(self.steps) != bool(self.shared):
+                raise ValueError("Slurm runs require a separate shared directory")
+        self.workspace = (self.shared or self.directory) / "work"
+
+    def check_mount(self) -> None:
+        """Never create or submit work on a missing or substituted shared mount."""
+        if self.shared:
+            with self.read() as c:
+                run_id = run_row(c)["id"]
+            if (self.shared / ".run-id").read_text() != run_id:
+                raise ValueError("Shared directory belongs to a different run")
 
     @contextmanager
     def read(self) -> Iterator[Connection]:
@@ -147,15 +168,27 @@ class Store:
         self.workflow = workflow
         self.steps = steps
         data = snapshot(workflow, origins, steps)
+        run_id = uuid4().hex
+        if self.shared:
+            (self.shared / ".run-id").write_text(run_id)
         with self.write() as c:
             c.exec_driver_sql(
-                "INSERT INTO run VALUES(?,?,?,?,?,?)",
-                (uuid4().hex, "running", data, digest(data), stop_after, prior),
+                "INSERT INTO run VALUES(?,?,?,?,?,?,?)",
+                (
+                    run_id,
+                    "running",
+                    data,
+                    digest(data),
+                    stop_after,
+                    prior,
+                    str(self.shared) if self.shared else None,
+                ),
             )
-            for i, a in enumerate(steps):
+            for i, (a, step) in enumerate(steps.items()):
+                assert step.scheduler
                 c.exec_driver_sql(
-                    "INSERT INTO steps(address,ordinal,id,attempt,state) VALUES(?,?,?,?,?)",
-                    (a, i, uuid4().hex, uuid4().hex, "waiting"),
+                    "INSERT INTO steps(address,ordinal,id,attempt,state,backend) VALUES(?,?,?,?,?,?)",
+                    (a, i, uuid4().hex, uuid4().hex, "waiting", step.scheduler.backend),
                 )
                 if a in reused:
                     update(c, a, **reused[a])
@@ -184,13 +217,11 @@ class Store:
         with self.write() as c:
             if status(c) != "running":
                 return None
-            row = (
-                c.exec_driver_sql(
-                    "SELECT * FROM steps WHERE state IN ('ready','executable','verify') ORDER BY ordinal LIMIT 1"
-                )
-                .mappings()
-                .first()
-            )
+            # Existing local_1 runs have only Bash steps and no backend column.
+            query = "SELECT * FROM steps WHERE state IN ('ready','executable','verify')"
+            if self.shared:
+                query += " AND NOT (state='executable' AND backend='slurm')"
+            row = c.exec_driver_sql(query + " ORDER BY ordinal LIMIT 1").mappings().first()
             if row is None:
                 return None
             phase = PENDING[row["state"]]

@@ -56,6 +56,7 @@ nav:
           - Output checks and failure: examples/cookbook/checks.md
           - Pause and resume: examples/cookbook/restart.md
   - Guides:
+      - Slurm pilot: guides/slurm.md
       - YAML composition: examples/yaml.md
       - Inputs and outputs: guides/files.md
       - Restart and recovery: guides/recovery.md

@@ -1,7 +1,7 @@
 [project]
 name = "common-workflows"
 version = "0.1.0"
-description = "Local orchestration of nested serial and parallel Bash workflows"
+description = "Nested Bash workflows with local execution and experimental Slurm submission"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

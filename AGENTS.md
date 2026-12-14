@@ -1,0 +1,40 @@
+# Working on common-workflows
+
+This repository implements a Python 3.12–3.14 workflow runner. Read `PLAN.md` for design intent, `TODO.md` for outstanding work and `README.md` for current usage. Gate 5 is a Slurm pilot. PostgreSQL and Gate 4 dynamic expansion are deferred. Update the checklist as implementation and verification progress. Keep simulated and real-cluster results separate.
+
+## Set up and verify
+
+Use a local filesystem, Bash and uv. From the repository root run the relevant checks below.
+
+```sh
+uv sync --locked --group docs
+uv run --locked pytest -q
+uv run --locked ruff check
+uv run --locked ruff format --check
+uv run --locked mypy src
+uv run --locked --group docs mkdocs build --strict
+uv build
+```
+
+CI tests Python 3.12, 3.13 and 3.14. For a local matrix use a separate `UV_PROJECT_ENVIRONMENT` for each `uv run --locked --python VERSION pytest -q` invocation. This keeps concurrent runs from replacing one another's interpreters. Check packaged migrations by running the built wheel in a fresh environment.
+
+## Code map
+
+- `src/common_workflows/models.py` defines the Pydantic models and resolves reusable definitions into occurrences with stable addresses. `specification.py` merges YAML layers before resolving references. Keep Python and YAML equivalent.
+- `engine.py` makes pure decisions over a serial or parallel tree. Test policy changes against nested groups, out-of-order finishes, cancellation and admission limits in `tests/test_engine.py`.
+- `store.py` owns SQLite transactions, snapshots, claims and event history. Add schema revisions under `migrations/versions/`. Preserve existing local snapshots and check legacy read, resume and recovery paths when changing fields.
+- `api.py` handles lifecycle operations and fork provenance. `files.py` handles staging, verification and hashes. Reuse only validated prerequisites. Never mutate previous runs to perform a fork.
+- `local.py` drives the foreground worker pool, local callbacks and reconciliation. `batch.py` coordinates Slurm decisions. `arrays.py` groups siblings and freezes scripts and mappings. `slurm.py` owns scheduler commands and response parsing.
+- `cli.py` exposes Click commands. Keep `viz --json`, dry runs, CLI help and the Python API aligned.
+
+## Execution invariants
+
+Commit claims before external effects. Keep scheduler calls, process execution and file scans outside write transactions. Duplicate callbacks must not launch duplicate successors. Preserve command exit evidence independently of output verification.
+
+Keep SQLite local to the submission host. Compute nodes use a separate shared directory and write per-attempt receipts. Only eligible siblings of one parallel parent with identical profiles may share an array. Preserve the frozen index map regardless of task completion order. A scheduler acknowledgement means submission only. Require terminal scheduler evidence, a zero receipt and output verification for success. Missing evidence must not cause automatic resubmission.
+
+Use `uv run --locked common-workflows conduct examples/slurm.yaml --dry-run` for an offline preview. The Slurm tests use simulated clients and actual Bash scripts in temporary directories. Keep routine tests independent of a live scheduler. Real submissions and cancellations affect cluster resources. Only perform them as part of an authorised cluster test with a known target, account and partition.
+
+## Documentation
+
+Use MkDocs Material with the sibling Common Tools styling. Keep the top-level navigation label **Examples**. Give each workflow pattern a page with equivalent Python and YAML tabs. The tests execute the Python example and compare its `workflow` against the YAML definition. See `docs/guides/development.md` for the conventions. Keep site output and run artifacts out of Git.

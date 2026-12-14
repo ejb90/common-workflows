@@ -20,6 +20,10 @@ See [concepts](../concepts.md) for admission and success rules. Both concrete st
 
 ::: common_workflows.BashScheduler
 
+For a [Slurm run](../guides/slurm.md), supply a Slurm profile and a new `shared_directory` to `conduct`. The profile validates each allocation independently. Its resource options are available through `sbatch_args()` for offline inspection.
+
+::: common_workflows.SlurmScheduler
+
 ## Declare file contracts
 
 Use [input staging and output checks](../guides/files.md) to make dependencies explicit. An external input needs a source. A producer input also needs the full producer address. An output needs a path relative to its step.
@@ -51,7 +55,7 @@ assert run.status == "succeeded"
 
 ## Run and inspect
 
-`conduct` waits for the local launcher. A failed command can return a `Run` with status `failed`. Check the status before reading results. Invalid definitions raise validation errors, and using an existing run directory raises `FileExistsError`.
+`conduct` waits for local actions. A Slurm handoff returns a running handle while the scheduler owns the submitted work. A failed command can return a `Run` with status `failed`. Check the status before reading results. Invalid definitions raise validation errors, and using an existing run directory raises `FileExistsError`.
 
 ::: common_workflows.conduct
 

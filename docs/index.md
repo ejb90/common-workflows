@@ -15,6 +15,7 @@ Use `common_workflows` to run a sequence of Bash tasks, execute independent case
 | Change a case without editing the base file | [YAML composition](examples/yaml.md) |
 | Pass a result to the next step and check its contents | [Inputs and outputs](guides/files.md) |
 | Understand a failed run or repeat the last stage | [Restart and recovery](guides/recovery.md) |
+| Preview a Slurm array and collect results | [Slurm pilot](guides/slurm.md) |
 | Find a command or inspect a run as JSON | [Command line](cli.md) |
 | Check a function signature or model field | [Python API](reference/index.md) |
 
@@ -25,4 +26,4 @@ The local launcher runs Bash processes on a single Linux or macOS host. It uses 
 !!! warning "Trusted commands"
     A workflow runs with your permissions. Review scripts and input paths before execution, including commands inherited from YAML files. Keep literal credentials out of specifications, scripts and logs.
 
-The current release supports a fixed tree of tasks. Cluster submission, multi-host execution and creating new steps from a running task are outside its scope.
+The [Slurm pilot](guides/slurm.md) submits jobs and arrays from one host. Compute nodes exchange files through shared storage. Run `reconcile --apply` on the submission host to advance the workflow. This path still needs live cluster validation. Both backends use a fixed tree of steps.

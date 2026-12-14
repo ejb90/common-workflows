@@ -1,8 +1,8 @@
-"""Compose and run local Bash workflows."""
+"""Compose and run Bash and Slurm workflows."""
 
 from .api import Run, cancel, conduct, inspect_run, resume
 from .local import reconcile
-from .models import BashScheduler, Input, Output, Step, Task, Workflow, resolve
+from .models import BashScheduler, Input, Output, SlurmScheduler, Step, Task, Workflow, resolve
 from .specification import load_spec
 
 __all__ = [
@@ -10,6 +10,7 @@ __all__ = [
     "Input",
     "Output",
     "Run",
+    "SlurmScheduler",
     "Step",
     "Task",
     "Workflow",

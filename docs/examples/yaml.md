@@ -141,7 +141,7 @@ print(*steps, sep="\\n")
 | Unknown or ambiguous reference | Use one definition per name. Check unused templates too. |
 | Duplicate key | Define the field once per mapping. Put overrides in a later file. |
 | Invalid command type | Quote scalar commands such as `"true"` so YAML reads them as strings. |
-| Missing backend | Include `backend: bash` in each scheduler profile. Omitting a scheduler entirely inherits the parent profile or the local default. |
+| Missing backend | Set `backend: bash` or [`backend: slurm`](../guides/slurm.md) explicitly in each profile. Omitting a scheduler entirely inherits the parent profile or the local default. |
 | Invalid producer | Include the root in the address. Parallel siblings have no guaranteed completion order. |
 | Conflicting paths | Give siblings distinct, non-overlapping directories and inputs distinct destinations. |
 

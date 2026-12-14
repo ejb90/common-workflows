@@ -12,14 +12,11 @@ from pathlib import Path
 
 from sqlalchemy import Connection
 
+from . import batch, slurm
 from .engine import PENDING, TERMINAL
 from .files import stage, verify
-from .models import Task
+from .models import BashScheduler, Task
 from .store import Row, Store, record, rows, status, step_row, update
-
-
-def render(task: Task) -> str:
-    return "#!/usr/bin/env bash\nset -eo pipefail\n" + "\n".join(task.commands) + "\n"
 
 
 def wrapper(directory: Path, attempt: str) -> str:
@@ -55,6 +52,8 @@ def mediate(db: Store, attempt: str) -> str:
         if r is None or not isinstance(db.steps[r[0]], Task):
             raise ValueError("Unknown task attempt")
         a = r[0]
+        if getattr(db.steps[a].scheduler, "backend", None) == "slurm":
+            raise ValueError("Slurm receipts require scheduler evidence. Use reconcile --apply.")
     code = int((db.directory / "attempts" / attempt / "exit").read_text())
     if code < 0 or code > 255:
         raise ValueError("Invalid Bash exit status")
@@ -70,10 +69,12 @@ def mediate(db: Store, attempt: str) -> str:
 
 
 def _launch(db: Store, row: Row, step: Task) -> None:
+    if not isinstance(step.scheduler, BashScheduler):
+        raise TypeError("Cannot run a non-Bash profile locally")
     a, attempt = row["address"], row["attempt"]
     base = db.directory / "attempts" / attempt
     base.mkdir(parents=True)
-    (base / "payload.sh").write_text(render(step))
+    (base / "payload.sh").write_text(batch.render(step))
     script = base / "run.sh"
     script.write_text(wrapper(db.directory, attempt))
     assert step.path and step.scheduler
@@ -169,12 +170,15 @@ def _perform(db: Store, row: Row) -> None:
 def drain(db: Store, jobs: int) -> None:
     if jobs < 1:
         raise ValueError("jobs must be positive")
+    db.check_mount()
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         pending: set[Future[None]] = set()
         while True:
             while len(pending) < jobs and (row := db.claim()) is not None:
                 pending.add(pool.submit(_perform, db, row))
             if not pending:
+                if db.shared and batch.dispatch(db):
+                    continue
                 return
             done, pending = wait(pending, return_when=FIRST_COMPLETED)
             for future in done:
@@ -185,14 +189,21 @@ def reconcile(
     directory: Path, *, apply: bool = False, jobs: int = 4, fail_attempt: str | None = None
 ) -> list[str]:
     db = Store(directory)
+    db.check_mount()
+    if apply and db.shared:
+        slurm.preflight()
     with db.read() as c:
         current = rows(c)
     report = []
     if fail_attempt and (not apply or fail_attempt not in {r["attempt"] for r in current.values()}):
         raise ValueError("Supply --apply and a known attempt confirmed to have stopped")
+    if db.shared:
+        report.extend(batch.inspect_batch(db, current, apply=apply, fail_attempt=fail_attempt))
     for a, r in current.items():
         state = r["state"]
         attempt = r["attempt"]
+        if r.get("backend") == "slurm" and state in batch.IN_FLIGHT:
+            continue
         if state in TERMINAL | {"waiting", "active"}:
             continue
         if state in PENDING:

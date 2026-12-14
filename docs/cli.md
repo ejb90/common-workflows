@@ -28,6 +28,7 @@ common-workflows conduct examples/local.yaml --directory runs/demo --jobs 2 --st
 | --- | --- |
 | `FILE...` | Merge one or more YAML files from left to right. |
 | `--directory PATH` | Create a new run here. The default is a unique directory under `.common-workflows/`. |
+| `--shared-directory PATH` | Required for Slurm. Create a new shared workspace outside the local SQLite run directory. |
 | `--jobs N` | Allow up to N concurrent local actions. The default is 4 and the minimum is 1. |
 | `--dry-run` | Print JSON with the resolved workflow, origins, warnings and scripts. Check requested boundaries and reuse evidence without creating a run or launching commands. |
 | `--stop-after ADDRESS` | Pause after this step or subtree succeeds, before releasing successors. |
@@ -38,8 +39,9 @@ as `demo/squares` for a boundary. Choosing just `demo/squares/left` would
 leave the other branch ambiguous.
 
 `conduct` and `resume` print the status, run ID and directory. A successful
-or paused run returns exit code zero. For any other run status these commands
-return a nonzero exit code. Inspect individual steps too if your success
+or paused run returns exit code zero. A [Slurm handoff](guides/slurm.md) also
+returns zero with status `running`. Run `reconcile DIRECTORY --apply` on the
+submission host after jobs finish. A failed run returns a nonzero exit code. Inspect individual steps too if your success
 policy allows some failures.
 
 ## viz
@@ -83,7 +85,7 @@ common-workflows viz runs/repeated --table
 
 ## mediate
 
-The Bash wrapper calls this command automatically. To replay one saved exit
+The local Bash wrapper calls this command automatically. Slurm tasks require `reconcile --apply` to check scheduler evidence. To replay one saved exit
 receipt manually, use the **attempt ID** of a launched task from `viz`.
 For example, set `ATTEMPT` to the ID for `demo/total` before running this
 command.

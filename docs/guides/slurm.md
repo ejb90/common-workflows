@@ -1,0 +1,155 @@
+# Slurm pilot
+
+Submit independent tasks as a Slurm array, then combine their results in a separate job. The submission host stores the workflow state in SQLite. Compute nodes run Bash and publish files. You advance the workflow by running `reconcile --apply` on the submission host.
+
+!!! warning "Pilot status"
+    The adapter has not been verified on a live cluster. Preview the example offline first. Before submitting, confirm the site's allocation rules, accounting access and shared paths with a small test partition. Only run trusted commands.
+
+## Preview a three-element array
+
+Three samples report 120, 180 and 240 cells. The serial parent waits for all three before releasing `total`, which should produce **540**. Each task inherits the same Slurm profile, including the final reduction. Both previews work without Slurm tools and submit no jobs.
+
+=== "Python"
+
+    Save as `preview.py` and run `uv run python preview.py`. Inspect the resolved steps and resource options without calling `conduct`.
+
+    ```python
+    from pathlib import Path
+
+    from common_workflows import Input, Output, SlurmScheduler, Task, Workflow, resolve
+
+    short = SlurmScheduler(
+        name="short",
+        nodes=1,
+        ntasks=1,
+        cpus_per_task=1,
+        wallclock=300,
+        array=True,
+        max_array_size=100,
+        array_parallelism=2,
+    )
+    counts = {"first": 120, "second": 180, "third": 240}
+    samples = Workflow(
+        name="samples",
+        mode="parallel",
+        max_parallel=3,
+        tasks=[
+            Task(
+                name=name,
+                commands=[f"echo {count} > cells.txt"],
+                outputs=[Output(path=Path("cells.txt"), min_size=1)],
+            )
+            for name, count in counts.items()
+        ],
+    )
+    total = Task(
+        name="total",
+        inputs=[
+            Input(
+                producer=f"study/samples/{name}",
+                source=Path("cells.txt"),
+                destination=Path(f"{name}.txt"),
+            )
+            for name in counts
+        ],
+        commands=[
+            "read -r first < first.txt",
+            "read -r second < second.txt",
+            "read -r third < third.txt",
+            "echo $((first + second + third)) > total.txt",
+        ],
+        outputs=[Output(path=Path("total.txt"), contains="540")],
+    )
+    workflow = Workflow(name="study", scheduler=short, tasks=[samples, total])
+    steps = resolve(workflow)
+    assert len(steps) == 6
+    assert all(step.scheduler == short for step in steps.values())
+    assert "--time=5" in short.sbatch_args()
+    print(*steps, sep="\n")
+    print(*short.sbatch_args())
+    ```
+
+=== "YAML"
+
+    From the checkout root, preview the supplied `examples/slurm.yaml`.
+
+    ```sh
+    uv run common-workflows conduct examples/slurm.yaml --dry-run
+    ```
+
+    ```yaml
+    --8<-- "examples/slurm.yaml"
+    ```
+
+    Look for four task addresses under `slurm` in the JSON preview. Each entry includes the resource arguments and array settings. The `scripts` section shows the commands each task would execute.
+
+The preview shows possible groups in `array_candidates`. For this example, the three addresses appear in index order with `--array=0-2%2`. Actual batches depend on which siblings finish staging and become eligible together. Whether the site accepts the account, partition and resource request is determined at submission. Set `account` and `partition` on the profile if the site requires them. For example, a [YAML override](../examples/yaml.md#change-one-task) can supply them without changing the sample definitions.
+
+## Choose concurrency and resource limits
+
+| Setting | Scope | Effect in this example |
+| --- | --- | --- |
+| `jobs` or `--jobs` | Submission host | Limits local worker concurrency, including staging and verification. Slurm controls scheduled work. |
+| `max_parallel` | Direct children of a parallel workflow | Admits up to three samples together. |
+| `max_array_size` | One submission | Up to 100 compatible elements fit in an array. Set this within the site's limit. |
+| `array_parallelism` | One array | At most two elements of the three-element array run concurrently, using `--array=0-2%2`. |
+
+Only ready tasks with identical profiles and the same direct parallel parent can share an array. Larger groups split into multiple submissions. Each array gets its own concurrency limit. Set `array=False` in Python or `array: false` in YAML and omit `array_parallelism` to submit tasks individually. The reduction is a single job.
+
+The resources apply **per element**. For example, `nodes=2, ntasks=8, cpus_per_task=3` implies four ranks per node and twelve CPUs per node. Setting `cpus_per_node=8` rejects that request before submission. With `memory_per_cpu_mb=512`, the same layout needs 6,144 MiB per node. Use `max_memory_per_node_mb` and `max_wallclock` to validate against known site limits. These limits come from the profile and are not discovered from the cluster.
+
+For a uniform layout, `ntasks` equals `nodes` times `ntasks_per_node`. Request memory with either `memory_per_cpu_mb` or `memory_per_node_mb` in MiB. Slurm wallclocks round up to whole minutes. The example requests five minutes for each task. Supply the command that launches your program, including `srun` when appropriate.
+
+In a mixed workflow, explicitly assign `BashScheduler()` or a YAML profile with `backend: bash` to local tasks or their parent. These tasks execute on the submission host. Check site policy before running work there.
+
+See the Slurm manuals for [allocation flags](https://slurm.schedmd.com/sbatch.html), [array indices and throttling](https://slurm.schedmd.com/job_array.html), [live states](https://slurm.schedmd.com/squeue.html), [accounting](https://slurm.schedmd.com/sacct.html) and [cancellation](https://slurm.schedmd.com/scancel.html).
+
+## Prepare two directories
+
+Choose two fresh, non-overlapping directories. Neither may contain the other. The submission host needs `sbatch`, `squeue`, `sacct` and `scancel` on its path. Compute nodes need Bash, the programs used in the payload and access to the shared directory at the **same absolute path**.
+
+| Location | Contents |
+| --- | --- |
+| Local `local-run/run.sqlite` | Snapshot, states, job IDs and event history. Keep the database on a local filesystem on the submission host. |
+| Shared `.run-id` | Identifies the run on the shared mount. Keep this file in place so the submission host can check the mount before advancing the run. |
+| Shared `work/` | Working directories and the [declared inputs and outputs](files.md). |
+| Shared `attempts/<id>/` | Per-attempt payload, standard output, standard error and atomic `exit` receipt. |
+| Shared `batches/<token>/` | Submission script, `index.json` mapping indices to attempts, and Slurm logs. |
+
+The index map is fixed before submission. An element can finish ahead of a lower index without changing which sample gets its result. Compute nodes need no access to the SQLite database or the Python package for this example.
+
+## Submit and advance the run
+
+The commands in this section **submit real jobs**. Replace the shared path with a permitted location. Run from a local filesystem on the submission host.
+
+```sh
+uv run common-workflows conduct examples/slurm.yaml \
+    --directory local-run --shared-directory /shared/project/study-001
+uv run common-workflows viz local-run --table
+```
+
+For the Python definition above, import `conduct` from `common_workflows` and call `conduct(workflow, directory=Path("local-run"), shared_directory=Path("/shared/project/study-001"))` instead. Use one interface per run.
+
+After successful submission, `conduct` returns with status `running`. The submission host has no background monitor. From the same host, preview the scheduler observations and then apply them.
+
+```sh
+uv run common-workflows reconcile local-run
+uv run common-workflows reconcile local-run --apply
+uv run common-workflows viz local-run --table
+```
+
+Repeat the apply step after the samples finish to verify their files and submit `total`. Repeat it after the reduction finishes to verify the final result. Once the run succeeds, read `/shared/project/study-001/work/study/total/total.txt`.
+
+A successful element requires a Slurm `COMPLETED` observation, an exit receipt containing zero and passing output checks. A failed scheduler state such as `TIMEOUT` fails the element. If accounting is delayed, a job that has left the queue can still be unresolved. Wait and reconcile again.
+
+## Cancel or investigate
+
+```sh
+uv run common-workflows cancel local-run
+uv run common-workflows reconcile local-run --apply
+uv run common-workflows viz local-run --timeline
+```
+
+Cancellation closes admission and requests `scancel` for known active jobs. Continue reconciling until the run reaches a terminal state. A cancellation request can precede confirmation by the scheduler.
+
+If a submission acknowledgement is lost, use the batch token to look up the job name in Slurm. Compare the [CLI report](../cli.md), scheduler records and shared attempt files. Unknown submissions are never resubmitted automatically. Confirm that work has stopped before following the [recovery procedure](recovery.md#apply-a-recovery-decision) to record failure.

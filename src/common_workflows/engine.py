@@ -70,7 +70,13 @@ def advance(
 
     if cancel:
         for a, state in current.items():
-            if state not in TERMINAL | {"submitting", "running", "staging", "checking"}:
+            if state not in TERMINAL | {
+                "submitting",
+                "submitted",
+                "running",
+                "staging",
+                "checking",
+            }:
                 states[a] = "cancelled"
         return Decision(
             states, "cancelled" if all(s in TERMINAL for s in states.values()) else "cancelling"

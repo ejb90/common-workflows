@@ -6,7 +6,16 @@ from typing import Any
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
-from .models import MAX_DEPTH, MAX_STEPS, BashScheduler, Task, Workflow, resolve
+from .models import (
+    MAX_DEPTH,
+    MAX_STEPS,
+    BashScheduler,
+    Scheduler,
+    SlurmScheduler,
+    Task,
+    Workflow,
+    resolve,
+)
 
 type Mapping = dict[str, Any]
 _TAG = "tag:yaml.org,2002:"
@@ -92,9 +101,11 @@ def _merge(
             origins[location] = str(path)
 
 
-def _scheduler(data: Mapping) -> BashScheduler:
+def _scheduler(data: Mapping) -> Scheduler:
     if "backend" not in data:
         raise ValueError("YAML scheduler requires an explicit backend")
+    if data["backend"] == "slurm":
+        return SlurmScheduler.model_validate(data)
     return BashScheduler.model_validate(data)
 
 

@@ -101,7 +101,7 @@ can use several workers. Set `jobs` to bound work across all groups. Neither
 limit controls threads or subprocesses started inside a command.
 
 The nearest explicit scheduler supplies the whole profile. Without one,
-a task uses local Bash. A wallclock on a parent supplies a separate timeout
+a task uses local Bash in a local workflow. In a [Slurm workflow](guides/slurm.md), local tasks must explicitly select or inherit a Bash profile. A wallclock on a parent supplies a separate timeout
 to each inheriting task. It does not impose a deadline on the group.
 
 The static tree can contain up to **10,000 occurrences** and **32 levels**,

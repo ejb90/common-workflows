@@ -32,9 +32,11 @@ def test_python_example(source: str, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "page", sorted((ROOT / "docs/examples/cookbook").glob("*.md")), ids=lambda page: page.stem
+    "page",
+    [*sorted((ROOT / "docs/examples/cookbook").glob("*.md")), ROOT / "docs/guides/slurm.md"],
+    ids=lambda page: page.stem,
 )
-def test_cookbook_tabs(page: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_workflow_tabs(page: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Execute the Python tab and check its resolved steps against the YAML tab."""
     text = page.read_text(encoding="utf-8")
     assert re.findall(r'^=== "(.+)"$', text, re.MULTILINE) == ["Python", "YAML"]
@@ -48,7 +50,11 @@ def test_cookbook_tabs(page: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     script = page.with_suffix(".py").name
     spec = Path(page.with_suffix(".yaml").name)
     Path(script).write_text(extract(python, "python"), encoding="utf-8")
-    spec.write_text(extract(yaml, "yaml"), encoding="utf-8")
+    definition = extract(yaml, "yaml")
+    if definition.strip() == '--8<-- "examples/slurm.yaml"':
+        spec = ROOT / "examples/slurm.yaml"
+    else:
+        spec.write_text(definition, encoding="utf-8")
     workflow = runpy.run_path(script, run_name="__main__")["workflow"]
     loaded, _ = load_spec(spec)
     assert resolve(workflow) == resolve(loaded)
