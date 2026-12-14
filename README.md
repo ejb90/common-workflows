@@ -2,6 +2,12 @@
 
 Compose nested serial and parallel workflows in Python or YAML. A foreground launcher runs Bash tasks on **one host** and records decisions in a local SQLite database. This initial implementation covers gates 1–3 of [the plan](PLAN.md). Use Python 3.12–3.14, Bash and a local filesystem on macOS or Linux.
 
+## Documentation
+
+Start with the [quickstart](docs/quickstart.md), [workflow concepts](docs/concepts.md) or [Python cookbook](docs/examples/cookbook.md). The [full site](docs/index.md) includes YAML composition, recovery, CLI examples and a generated API reference.
+
+Preview the Material site from the repository root with `uv run --locked --group docs mkdocs serve`. To build the static site in `site/`, run `uv run --locked --group docs mkdocs build --strict`.
+
 ## Try it
 
 From the checkout, install the locked environment with `uv sync --locked`. The example squares two numbers in parallel, waits for both results, then adds them. Only run trusted specifications. Commands run with your permissions, and the snapshot, scripts and logs may contain anything you put into commands. Use environment references for secrets.

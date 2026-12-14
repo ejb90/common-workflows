@@ -18,6 +18,9 @@ jobs:
       - run: uv run --locked ruff check
       - run: uv run --locked ruff format --check
       - run: uv run --locked mypy src
+      - name: Build documentation
+        if: matrix.python == '3.14'
+        run: uv run --locked --group docs mkdocs build --strict
       - run: uv build
       - name: Smoke test the packaged migrations and CLI
         run: |

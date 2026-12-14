@@ -1,0 +1,72 @@
+# Python API
+
+Import these names from `common_workflows`. The examples use [pathlib.Path](https://docs.python.org/3/library/pathlib.html) for directories and file names. Start with the [cookbook](../examples/cookbook.md) for complete workflows.
+
+## Define the tree
+
+| Model | Required fields | Common options |
+| --- | --- | --- |
+| `Task` | `name`, non-empty `commands` | `key`, `path`, `inputs`, `outputs`, `scheduler` |
+| `Workflow` | `name`, non-empty `tasks` | Shared step fields plus `mode`, `failure`, `success`, `max_parallel` |
+| `BashScheduler` | None in Python | `name`, `wallclock` in seconds or as a duration |
+
+See [concepts](../concepts.md) for admission and success rules. Both concrete step types inherit their common fields from `Step`.
+
+::: common_workflows.Step
+
+::: common_workflows.Task
+
+::: common_workflows.Workflow
+
+::: common_workflows.BashScheduler
+
+## Declare file contracts
+
+Use [input staging and output checks](../guides/files.md) to make dependencies explicit. An external input needs a source. A producer input also needs the full producer address. An output needs a path relative to its step.
+
+::: common_workflows.Input
+
+::: common_workflows.Output
+
+## Load and validate
+
+`load_spec` returns a workflow and its field origins. Pass that origin map to `conduct` to preserve it in the run snapshot. Use `resolve` for inspection and pass the original workflow to `conduct`, which resolves paths itself.
+
+```python
+from pathlib import Path
+from common_workflows import conduct, load_spec, resolve
+
+workflow, origins = load_spec(Path("examples/local.yaml"), Path("examples/override.yaml"))
+steps = resolve(workflow)
+assert steps["demo/total"].path == Path("demo/total")
+print(origins["tasks.right.commands"])
+
+run = conduct(workflow, origins=origins)
+assert run.status == "succeeded"
+```
+
+::: common_workflows.load_spec
+
+::: common_workflows.resolve
+
+## Run and inspect
+
+`conduct` waits for the local launcher. A failed command can return a `Run` with status `failed`. Check the status before reading results. Invalid definitions raise validation errors, and using an existing run directory raises `FileExistsError`.
+
+::: common_workflows.conduct
+
+::: common_workflows.Run
+
+`inspect_run(directory)` returns a dictionary with run metadata, a `steps` mapping keyed by full address and an ordered `events` list. Each step includes its state, attempt ID, exit code and diagnostic detail. Use the attempt ID to find logs under `attempts/`.
+
+::: common_workflows.inspect_run
+
+## Control a run
+
+Use `resume` for a paused run, `cancel` to request termination and `reconcile` to inspect interrupted work. The latter returns a list of messages and defaults to a preview. To retry a failed step, use `conduct` with `prior` and `start_at`. See [restart and recovery](../guides/recovery.md).
+
+::: common_workflows.resume
+
+::: common_workflows.cancel
+
+::: common_workflows.reconcile

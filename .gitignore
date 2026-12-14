@@ -11,3 +11,4 @@ wheels/
 
 .hypothesis/
 .common-workflows/
+/site/
