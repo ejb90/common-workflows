@@ -19,6 +19,7 @@ The three-element example produced 540 using simulated Slurm clients and real Ba
 
 ## Follow-up implementation
 
+- [ ] Consider building a reproducible test environment with Slurm installed to exercise job submission, arrays, accounting and cancellation without relying on a shared HPC cluster.
 - [ ] Add automatic adoption of jobs after an ambiguous submission, with token and ownership checks.
 - [ ] Retry individual failed elements with fresh attempt IDs and new receipt directories.
 
