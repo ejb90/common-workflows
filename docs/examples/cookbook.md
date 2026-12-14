@@ -1,4 +1,4 @@
-# Workflow cookbook
+# Examples
 
 Choose a recipe by what needs to finish before the next task can start. Each page has **Python** and **YAML** tabs for the same workflow. Switch languages to compare the definitions. Your selection follows you between recipes.
 

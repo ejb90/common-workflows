@@ -132,4 +132,4 @@ individual states with `inspect_run(run.directory)["steps"]`. Cancellation
 overrides the success rules. A pause preserves pending work for a later
 resume.
 
-Continue with the [quickstart](quickstart.md) or the [cookbook](examples/cookbook.md).
+Continue with the [quickstart](quickstart.md) or the [examples](examples/cookbook.md).

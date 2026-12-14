@@ -3,7 +3,7 @@
 Use `common_workflows` to run a sequence of Bash tasks, execute independent cases in parallel and collect their results. Describe the steps in Python or YAML. Each run keeps its own working files, logs and execution history so you can inspect a failure or repeat part of the calculation.
 
 [Get started](quickstart.md){ .md-button .md-button--primary }
-[Browse the cookbook](examples/cookbook.md){ .md-button }
+[Browse examples](examples/cookbook.md){ .md-button }
 
 ## Choose a starting point
 
@@ -11,7 +11,7 @@ Use `common_workflows` to run a sequence of Bash tasks, execute independent case
 | --- | --- |
 | Run a case and check the answer | [Quickstart](quickstart.md) |
 | Decide which tasks can run together | [Workflow concepts](concepts.md) |
-| Compare Python and YAML workflows | [Workflow cookbook](examples/cookbook.md) |
+| Compare Python and YAML workflows | [Examples](examples/cookbook.md) |
 | Change a case without editing the base file | [YAML composition](examples/yaml.md) |
 | Pass a result to the next step and check its contents | [Inputs and outputs](guides/files.md) |
 | Understand a failed run or repeat the last stage | [Restart and recovery](guides/recovery.md) |

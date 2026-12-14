@@ -35,6 +35,6 @@ uv build
 
 Keep each fenced Python example self-contained. The documentation tests run standalone Python blocks in temporary directories with a copy of `examples/`. Include assertions for the expected output.
 
-For each [cookbook recipe](../examples/cookbook.md), add one page under `docs/examples/cookbook/` and register it in `mkdocs.yml`. Put one complete Python example in the Python tab and the corresponding specification and shell commands in the YAML tab. Bind the root workflow to `workflow` in Python. The tests execute that script in a fresh directory, load the YAML and compare the resolved steps. For the [composition guide](../examples/yaml.md), include the bundled YAML files as snippets to keep them aligned with the CLI tests.
+For each [workflow example](../examples/cookbook.md), add one page under `docs/examples/cookbook/` and register it in `mkdocs.yml`. Put one complete Python example in the Python tab and the corresponding specification and shell commands in the YAML tab. Bind the root workflow to `workflow` in Python. The tests execute that script in a fresh directory, load the YAML and compare the resolved steps. For the [composition guide](../examples/yaml.md), include the bundled YAML files as snippets to keep them aligned with the CLI tests.
 
 Run `uv run --locked pytest -q tests/test_docs.py tests/test_examples.py` for a focused check. A strict MkDocs build checks the navigation, internal links, snippet paths and generated [API reference](../reference/index.md).

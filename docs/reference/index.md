@@ -1,6 +1,6 @@
 # Python API
 
-Import these names from `common_workflows`. The examples use [pathlib.Path](https://docs.python.org/3/library/pathlib.html) for directories and file names. Start with the [cookbook](../examples/cookbook.md) for complete workflows.
+Import these names from `common_workflows`. The examples use [pathlib.Path](https://docs.python.org/3/library/pathlib.html) for directories and file names. Start with the [examples](../examples/cookbook.md) for complete workflows.
 
 ## Define the tree
 

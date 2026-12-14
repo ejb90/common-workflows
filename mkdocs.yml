@@ -43,7 +43,7 @@ nav:
   - Quickstart: quickstart.md
   - Concepts: concepts.md
   - Command line: cli.md
-  - Cookbook:
+  - Examples:
       - examples/cookbook.md
       - Arrange the work:
           - Serial pipelines: examples/cookbook/serial.md
