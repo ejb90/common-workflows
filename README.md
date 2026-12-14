@@ -4,7 +4,7 @@ Compose nested serial and parallel workflows in Python or YAML. A foreground lau
 
 ## Documentation
 
-Start with the [quickstart](docs/quickstart.md), [workflow concepts](docs/concepts.md) or [Python cookbook](docs/examples/cookbook.md). The [full site](docs/index.md) includes YAML composition, recovery, CLI examples and a generated API reference.
+Start with the [quickstart](docs/quickstart.md), [workflow concepts](docs/concepts.md) or [Workflow cookbook](docs/examples/cookbook.md). The [full site](docs/index.md) includes YAML composition, recovery, CLI examples and a generated API reference.
 
 Preview the Material site from the repository root with `uv run --locked --group docs mkdocs serve`. To build the static site in `site/`, run `uv run --locked --group docs mkdocs build --strict`.
 

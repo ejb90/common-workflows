@@ -26,6 +26,7 @@ theme:
   features:
     - content.code.copy
     - content.code.select
+    - content.tabs.link
     - navigation.footer
     - navigation.indexes
     - navigation.instant
@@ -42,10 +43,20 @@ nav:
   - Quickstart: quickstart.md
   - Concepts: concepts.md
   - Command line: cli.md
-  - Examples:
-      - Python cookbook: examples/cookbook.md
-      - YAML composition: examples/yaml.md
+  - Cookbook:
+      - examples/cookbook.md
+      - Arrange the work:
+          - Serial pipelines: examples/cookbook/serial.md
+          - Independent parallel tasks: examples/cookbook/parallel.md
+          - Nested workflows: examples/cookbook/nested.md
+          - Collect parallel results: examples/cookbook/join.md
+      - Control and check a run:
+          - Reusable tasks and timeouts: examples/cookbook/reuse.md
+          - Partial success: examples/cookbook/partial.md
+          - Output checks and failure: examples/cookbook/checks.md
+          - Pause and resume: examples/cookbook/restart.md
   - Guides:
+      - YAML composition: examples/yaml.md
       - Inputs and outputs: guides/files.md
       - Restart and recovery: guides/recovery.md
       - Development: guides/development.md

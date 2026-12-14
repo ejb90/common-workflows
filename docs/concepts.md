@@ -85,7 +85,7 @@ race, even when a worker limit happens to make them run in order.
 
 Workflow inputs are staged before children start. A workflow can check a
 child's result by declaring an output relative to its own directory.
-For a complete example, see [collect results from parallel tasks](examples/cookbook.md#collect-results-from-parallel-tasks).
+For a complete example, see [collect results from parallel tasks](examples/cookbook/join.md).
 
 ## Choose the limits
 

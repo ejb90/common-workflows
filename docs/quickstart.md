@@ -76,4 +76,4 @@ uv run common-workflows conduct examples/local.yaml examples/override.yaml --dir
 cat changed/work/demo/total/answer.txt
 ```
 
-The new answer is `20`. The original run still contains `13`. Read the [YAML files side by side](examples/yaml.md), [build a nested workflow in Python](examples/cookbook.md) or [reuse completed work](guides/recovery.md).
+The new answer is `20`. The original run still contains `13`. Read the [YAML files side by side](examples/yaml.md), [build a nested workflow](examples/cookbook/nested.md) or [reuse completed work](guides/recovery.md).
