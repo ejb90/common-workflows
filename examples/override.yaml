@@ -1,0 +1,6 @@
+# Layer over local.yaml to compute 2² + 4². Replace the entire command list.
+tasks:
+  right:
+    commands:
+      - x=4
+      - echo "$((x * x))" > square.txt

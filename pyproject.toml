@@ -1,0 +1,37 @@
+[project]
+name = "common-workflows"
+version = "0.1.0"
+description = "Local orchestration of nested serial and parallel Bash workflows"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "alembic>=1.14",
+  "click>=8.1",
+  "pydantic>=2.10,<3",
+  "pyyaml>=6.0.2",
+  "rich>=13",
+  "sqlalchemy>=2.0,<3",
+]
+
+[project.scripts]
+common-workflows = "common_workflows.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest>=8", "hypothesis", "ruff", "mypy", "types-PyYAML"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+python_version = "3.12"
+
+[tool.ruff]
+line-length = 100
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/examples", "/README.md", "/PLAN.md", "/uv.lock"]

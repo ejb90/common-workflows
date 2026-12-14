@@ -1,0 +1,198 @@
+"""Local SQLite repository. A pending step state is its unique durable action."""
+
+import hashlib
+import json
+import random
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import URL, Connection, create_engine, event
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.pool import NullPool
+
+from .engine import PENDING, Steps, advance
+from .models import Workflow, resolve
+
+type Row = dict[str, Any]
+
+
+def digest(data: str) -> str:
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def snapshot(workflow: Workflow, origins: Mapping[str, str], steps: Steps) -> str:
+    return json.dumps(
+        {
+            "version": 1,
+            "package": "0.1.0",
+            "adapter": "bash-1",
+            "workflow": workflow.model_dump(mode="json"),
+            "origins": origins,
+            "resolved": next(iter(steps.values())).model_dump(mode="json"),
+        },
+        sort_keys=True,
+    )
+
+
+def decode(data: str, checksum: str) -> tuple[Workflow, Steps]:
+    if digest(data) != checksum:
+        raise ValueError("Snapshot checksum mismatch")
+    fields = json.loads(data)
+    if (fields["version"], fields["adapter"], fields["package"]) != (1, "bash-1", "0.1.0"):
+        raise ValueError("Incompatible workflow snapshot")
+    workflow = Workflow.model_validate(fields["workflow"])
+    steps = resolve(workflow)
+    if next(iter(steps.values())).model_dump(mode="json") != fields.get("resolved"):
+        raise ValueError("Resolved workflow differs from the run snapshot")
+    return workflow, steps
+
+
+def run_row(c: Connection) -> Row:
+    return dict(c.exec_driver_sql("SELECT * FROM run").mappings().one())
+
+
+def status(c: Connection) -> str:
+    return str(c.exec_driver_sql("SELECT status FROM run").scalar_one())
+
+
+def step_row(c: Connection, address: str) -> Row:
+    return dict(
+        c.exec_driver_sql("SELECT * FROM steps WHERE address=?", (address,)).mappings().one()
+    )
+
+
+def rows(c: Connection) -> dict[str, Row]:
+    return {
+        r["address"]: dict(r)
+        for r in c.exec_driver_sql("SELECT * FROM steps ORDER BY ordinal").mappings()
+    }
+
+
+def record(c: Connection, a: str | None, state: str, detail: str | None = None) -> None:
+    c.exec_driver_sql("INSERT INTO events(address,state,detail) VALUES(?,?,?)", (a, state, detail))
+
+
+def update(c: Connection, a: str, state: str, **fields: Any) -> None:
+    fields["state"] = state
+    sets = ", ".join(f"{k}=?" for k in fields)
+    c.exec_driver_sql(f"UPDATE steps SET {sets} WHERE address=?", (*fields.values(), a))
+    record(c, a, state, fields.get("detail"))
+
+
+class Store:
+    def __init__(self, directory: Path, *, create: bool = False):
+        self.directory = directory.resolve()
+        self.workspace = self.directory / "work"
+        db = self.directory / "run.sqlite"
+        if not create and not db.is_file():
+            raise ValueError(f"No run at {directory}")
+        self.engine = create_engine(
+            URL.create("sqlite", database=str(db)), poolclass=NullPool, connect_args={"timeout": 2}
+        )
+
+        @event.listens_for(self.engine, "connect")
+        def configure(conn: Any, _: Any) -> None:
+            conn.execute("PRAGMA synchronous=FULL")
+
+        if create:
+            with self.engine.begin() as c:
+                c.exec_driver_sql("PRAGMA journal_mode=WAL")
+                cfg = Config()
+                cfg.set_main_option(
+                    "script_location", str(Path(__file__).parent / "migrations").replace("%", "%%")
+                )
+                cfg.attributes["connection"] = c
+                command.upgrade(cfg, "head")
+        else:
+            with self.read() as c:
+                row = run_row(c)
+            self.workflow, self.steps = decode(row["snapshot"], row["digest"])
+
+    @contextmanager
+    def read(self) -> Iterator[Connection]:
+        with self.engine.connect() as c:
+            c.exec_driver_sql("BEGIN")
+            yield c
+
+    @contextmanager
+    def write(self) -> Iterator[Connection]:
+        with self.engine.connect() as c:
+            for n in range(4):
+                try:
+                    c.exec_driver_sql("BEGIN IMMEDIATE")
+                    break
+                except OperationalError as exc:
+                    c.rollback()
+                    if n == 3 or "locked" not in str(exc):
+                        raise
+                    time.sleep(random.uniform(0.01, 0.1) * (n + 1))
+            yield c
+            c.commit()
+
+    def initialize(
+        self,
+        workflow: Workflow,
+        steps: Steps,
+        origins: Mapping[str, str],
+        stop_after: str | None,
+        prior: str | None,
+        reused: dict[str, Row],
+    ) -> None:
+        self.workflow = workflow
+        self.steps = steps
+        data = snapshot(workflow, origins, steps)
+        with self.write() as c:
+            c.exec_driver_sql(
+                "INSERT INTO run VALUES(?,?,?,?,?,?)",
+                (uuid4().hex, "running", data, digest(data), stop_after, prior),
+            )
+            for i, a in enumerate(steps):
+                c.exec_driver_sql(
+                    "INSERT INTO steps(address,ordinal,id,attempt,state) VALUES(?,?,?,?,?)",
+                    (a, i, uuid4().hex, uuid4().hex, "waiting"),
+                )
+                if a in reused:
+                    update(c, a, **reused[a])
+            self.decide(c)
+
+    def decide(self, c: Connection, completed: str | None = None, *, cancel: bool = False) -> None:
+        run = c.exec_driver_sql("SELECT status, stop_after FROM run").mappings().one()
+        if run["status"] == "paused" and not cancel:
+            return
+        states = {a: s for a, s in c.exec_driver_sql("SELECT address,state FROM steps")}
+        result = advance(
+            self.steps,
+            states,
+            completed=completed,
+            stop_after=run["stop_after"],
+            cancel=cancel or run["status"] == "cancelling",
+        )
+        for a, state in result.states.items():
+            if states[a] != state:
+                update(c, a, state)
+        if run["status"] != result.status:
+            c.exec_driver_sql("UPDATE run SET status=?", (result.status,))
+            record(c, None, result.status)
+
+    def claim(self) -> Row | None:
+        with self.write() as c:
+            if status(c) != "running":
+                return None
+            row = (
+                c.exec_driver_sql(
+                    "SELECT * FROM steps WHERE state IN ('ready','executable','verify') ORDER BY ordinal LIMIT 1"
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                return None
+            phase = PENDING[row["state"]]
+            update(c, row["address"], phase)
+            return dict(row)

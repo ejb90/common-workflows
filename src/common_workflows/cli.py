@@ -1,0 +1,167 @@
+"""Operator commands for local runs."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import click
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
+from rich.tree import Tree
+from sqlalchemy.exc import SQLAlchemyError
+
+from . import api, local
+from .models import Task, resolve, warnings_for
+from .specification import load_spec
+from .store import Store
+
+
+class Commands(click.Group):
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except (ValueError, OSError, SQLAlchemyError) as exc:
+            raise click.ClickException(str(exc)) from exc
+
+
+@click.group(cls=Commands)
+def main() -> None:
+    """Run trusted local Bash workflows."""
+
+
+def report(run: api.Run) -> None:
+    click.echo(f"{run.status}  {run.id}  {run.directory}")
+    for a, r in api.inspect_run(run.directory)["steps"].items():
+        if r["state"] == "failed":
+            click.echo(f"{a}: {r['detail'] or 'failed'}", err=True)
+    if run.status not in {"succeeded", "paused"}:
+        raise click.ClickException("Run did not succeed. Inspect with viz or reconcile.")
+
+
+jobs_option = click.option("--jobs", type=click.IntRange(min=1), default=4, show_default=True)
+run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=True, file_okay=False))
+
+
+@main.command()
+@click.argument("files", nargs=-1, required=True, type=click.Path(path_type=Path))
+@click.option("--directory", type=click.Path(path_type=Path), help="New run directory.")
+@click.option("--dry-run", is_flag=True)
+@click.option("--prior", type=click.Path(path_type=Path))
+@click.option("--start-at")
+@click.option("--stop-after")
+@jobs_option
+def conduct(
+    files: tuple[Path, ...],
+    directory: Path | None,
+    dry_run: bool,
+    prior: Path | None,
+    start_at: str | None,
+    stop_after: str | None,
+    jobs: int,
+) -> None:
+    """Merge YAML files in order and execute their trusted shell commands."""
+    workflow, origins = load_spec(*files)
+    if dry_run:
+        steps = resolve(workflow)
+        api.validate_boundaries(steps, start_at, stop_after, prior)
+        if prior and start_at:
+            api.validate_reuse(Store(prior), steps, start_at)
+        click.echo(
+            json.dumps(
+                {
+                    "workflow": next(iter(steps.values())).model_dump(mode="json"),
+                    "origins": origins,
+                    "warnings": warnings_for(workflow),
+                    "scripts": {
+                        a: local.render(s) for a, s in steps.items() if isinstance(s, Task)
+                    },
+                },
+                indent=2,
+            )
+        )
+        return
+    click.echo("Executing Bash commands. Only use trusted specifications.", err=True)
+    report(
+        api.conduct(
+            workflow,
+            directory=directory,
+            jobs=jobs,
+            prior=prior,
+            start_at=start_at,
+            stop_after=stop_after,
+            origins=origins,
+        )
+    )
+
+
+@main.command()
+@run_arg
+@click.argument("attempt")
+def mediate(directory: Path, attempt: str) -> None:
+    """Consume an attempt's saved exit receipt."""
+    click.echo(local.mediate(Store(directory), attempt))
+
+
+@main.command()
+@run_arg
+@click.option("--json", "as_json", is_flag=True)
+@click.option("--timeline", is_flag=True)
+@click.option("--table", "as_table", is_flag=True)
+def viz(directory: Path, as_json: bool, timeline: bool, as_table: bool) -> None:
+    """Show the state tree, transition history or machine-readable report."""
+    data = api.inspect_run(directory)
+    if as_json:
+        click.echo(json.dumps(data))
+    elif as_table:
+        table = Table(
+            "Address", "State", "Exit", "Attempt", "Detail", title=f"Run {data['status']}"
+        )
+        for a, r in data["steps"].items():
+            detail = r["detail"] or ("reused" if r["reused"] else "")
+            table.add_row(
+                Text(a),
+                r["state"],
+                str(r["exit_code"]) if r["exit_code"] is not None else "—",
+                r["attempt"],
+                Text(detail),
+            )
+        Console().print(table)
+    elif timeline:
+        for e in data["events"]:
+            click.echo(f"{e['timestamp']} {e['address'] or 'run'} {e['state']} {e['detail'] or ''}")
+    else:
+        root = Tree(Text(f"{data['id']}  {data['status']}"))
+        nodes = {"": root}
+        for a, r in data["steps"].items():
+            parent, _, name = a.rpartition("/")
+            label = f"{name}  {r['state']}  {r['attempt']}  {r['detail'] or ''}"
+            nodes[a] = nodes[parent].add(Text(label))
+        Console().print(root)
+
+
+@main.command()
+@run_arg
+@click.option("--apply", is_flag=True)
+@click.option("--fail-attempt", help="Mark a confirmed stopped attempt failed.")
+@jobs_option
+def reconcile(directory: Path, apply: bool, jobs: int, fail_attempt: str | None) -> None:
+    """Preview recovery. Use --apply to replay receipts and drain pending work."""
+    for line in local.reconcile(directory, apply=apply, jobs=jobs, fail_attempt=fail_attempt):
+        click.echo(line)
+    click.echo(api.inspect_run(directory)["status"])
+
+
+@main.command()
+@run_arg
+@jobs_option
+def resume(directory: Path, jobs: int) -> None:
+    """Revalidate and continue a paused run."""
+    report(api.resume(directory, jobs=jobs))
+
+
+@main.command()
+@run_arg
+def cancel(directory: Path) -> None:
+    """Close admission and request termination by the foreground launcher."""
+    click.echo(api.cancel(directory).status)

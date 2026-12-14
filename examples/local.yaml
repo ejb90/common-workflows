@@ -1,0 +1,39 @@
+# Two independent calculations followed by a serial reduction.
+schedulers:
+  local:
+    backend: bash
+    wallclock: "00:01:00"
+
+tasks:
+  left:
+    commands:
+      - x=2
+      - echo "$((x * x))" > square.txt
+    outputs:
+      - {path: square.txt, min_size: 1}
+  right:
+    commands:
+      - x=3
+      - echo "$((x * x))" > square.txt
+    outputs:
+      - {path: square.txt, min_size: 1}
+  total:
+    inputs:
+      - {producer: demo/squares/left, source: square.txt, destination: left.txt}
+      - {producer: demo/squares/right, source: square.txt, destination: right.txt}
+    commands:
+      - read -r left < left.txt
+      - read -r right < right.txt
+      - echo "$((left + right))" > answer.txt
+    outputs:
+      - {path: answer.txt, min_size: 1}
+
+workflows:
+  squares:
+    mode: parallel
+    tasks: [left, right]
+
+workflow:
+  name: demo
+  scheduler: local
+  tasks: [squares, total]

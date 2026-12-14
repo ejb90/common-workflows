@@ -1,0 +1,25 @@
+name: Local workflows
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - run: uv run --locked pytest -q
+      - run: uv run --locked ruff check
+      - run: uv run --locked ruff format --check
+      - run: uv run --locked mypy src
+      - run: uv build
+      - name: Smoke test the packaged migrations and CLI
+        run: |
+          uvx --no-cache --isolated --from dist/*.whl common-workflows conduct examples/local.yaml --directory demo
+          test "$(cat demo/work/demo/total/answer.txt)" = 13
