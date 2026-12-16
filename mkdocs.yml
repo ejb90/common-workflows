@@ -1,9 +1,13 @@
+repo_name: ejb90/common-workflows
+site_url: https://ejb90.github.io/common-workflows/
 site_name: common-workflows
 site_description: Run and restart nested Bash workflows with Python or YAML
 strict: true
 
 theme:
   name: material
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
   language: en
   font:
     text: Inter
@@ -40,6 +44,7 @@ extra_css:
   - stylesheets/extra.css
 nav:
   - Home: index.md
+  - Contributing: https://ejb90.github.io/common-tools/contributing/
   - Quickstart: quickstart.md
   - Concepts: concepts.md
   - Command line: cli.md
