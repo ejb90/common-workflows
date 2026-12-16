@@ -1,0 +1,6 @@
+digraph scheduler {
+  graph [rankdir=LR, bgcolor="transparent", pad=0.2];
+  node [shape=box, style="rounded,filled", fillcolor="#e4f3f1", color="#287d78", fontname="Helvetica", fontcolor="#173c39"];
+  edge [color="#39736e", fontname="Helvetica", fontsize=10];
+  ready [label="Ready task"]; local [label="Local Bash"]; slurm [label="Slurm job or array"]; evidence [label="Exit and scheduler evidence"]; med [label="Mediation"]; ready -> local; ready -> slurm; local -> evidence; slurm -> evidence; evidence -> med;
+}

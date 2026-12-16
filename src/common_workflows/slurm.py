@@ -1,5 +1,6 @@
 """Slurm CLI adapter for one cluster, with no implicit submission retries."""
 
+import logging
 import os
 import re
 import shutil
@@ -38,6 +39,10 @@ _REJECTION = re.compile(
 def _run(command: str, *args: str) -> str:
     # In particular, SBATCH_ARRAY_INX and SBATCH_WAIT would change what we dispatch.
     env = {k: v for k, v in os.environ.items() if not k.startswith(command.upper() + "_")}
+    if command in {"sacct", "scontrol", "sstat", "squeue"}:
+        env["TZ"] = "UTC"
+        env.pop("SLURM_TIME_FORMAT", None)
+    logging.getLogger(__name__).debug("Calling %s (%d arguments)", command, len(args))
     try:
         result = subprocess.run(
             [command, *args],
@@ -78,6 +83,12 @@ def array_argument(profile: SlurmScheduler, count: int) -> str:
     return f"--array=0-{count - 1}{limit}"
 
 
+class Submission(str):
+    """Numeric allocation ID, optionally qualified by sbatch's cluster."""
+
+    cluster: str | None
+
+
 def submit(profile: SlurmScheduler, script: Path, token: str, count: int) -> str:
     """Submit once and return the numeric ID shared by all elements of this allocation."""
     if count < 1 or (count > 1 and (not profile.array or count > profile.max_array_size)):
@@ -101,7 +112,9 @@ def submit(profile: SlurmScheduler, script: Path, token: str, count: int) -> str
     match = re.fullmatch(r"([1-9][0-9]*)(?:;[^;\s]+)?", receipt)
     if match is None:
         raise SchedulerError(f"Unrecognised sbatch receipt {receipt!r}, outcome unknown")
-    return match[1]
+    job = Submission(match[1])
+    job.cluster = receipt.partition(";")[2] or None
+    return job
 
 
 def _validate_id(job_id: str) -> None:
@@ -116,11 +129,15 @@ def cancel(job_id: str, *, token: str | None = None) -> None:
     _run("scancel", *filters, job_id)
 
 
-def _states(output: str, requested: set[str]) -> dict[str, str]:
+def _states(
+    output: str, requested: set[str], source: str, evidence: dict[str, dict[str, str]] | None
+) -> dict[str, str]:
     states: dict[str, str] = {}
     for line in output.splitlines():
         identifier, separator, raw = line.partition("|")
         job_id = identifier.strip()
+        fields = raw.split("|")
+        raw = fields[0]
         if not separator or not raw.strip():
             raise SchedulerError(f"Malformed Slurm job status: {line!r}")
         if job_id in requested:
@@ -129,10 +146,23 @@ def _states(output: str, requested: set[str]) -> dict[str, str]:
             if not re.fullmatch("[A-Z_]+", state) or states.get(job_id, state) != state:
                 raise SchedulerError(f"Ambiguous Slurm job status: {line!r}")
             states[job_id] = state
+            if evidence is not None:
+                names = (
+                    ("reason", "nodes")
+                    if source == "squeue"
+                    else ("exit", "derived_exit", "elapsed_seconds", "reason")
+                )
+                evidence[job_id] = {
+                    "source": source,
+                    "state": state,
+                    **{k: v for k, v in zip(names, fields[1:], strict=False) if v and v != "None"},
+                }
     return states
 
 
-def inspect_jobs(job_ids: list[str]) -> dict[str, str]:
+def inspect_jobs(
+    job_ids: list[str], *, evidence: dict[str, dict[str, str]] | None = None
+) -> dict[str, str]:
     """Return exact live or accounting states. Omit IDs awaiting accounting evidence."""
     requested = set(job_ids)
     for job_id in requested:
@@ -145,20 +175,28 @@ def inspect_jobs(job_ids: list[str]) -> dict[str, str]:
             "--array",
             "--states=all",
             "--noheader",
-            "--format=%i|%T",
+            "--format=%i|%T|%r|%N",
             "--jobs=" + ",".join(batch),
         )
-        result.update(_states(live, set(batch)))
+        result.update(_states(live, set(batch), "squeue", evidence))
         missing = set(batch).difference(result)
         if missing:
-            history = _run(
-                "sacct",
+            args = (
                 "--array",
                 "--allocations",
                 "--noheader",
                 "--parsable2",
-                "--format=JobID,State",
                 "--jobs=" + ",".join(sorted(missing)),
             )
-            result.update(_states(history, missing))
+            try:
+                history = _run(
+                    "sacct",
+                    *args,
+                    "--format=JobID,State,ExitCode,DerivedExitCode,ElapsedRaw,Reason",
+                )
+            except SchedulerError as exc:
+                if "invalid field" not in str(exc).lower():
+                    raise
+                history = _run("sacct", *args, "--format=JobID,State")
+            result.update(_states(history, missing, "sacct", evidence))
     return result

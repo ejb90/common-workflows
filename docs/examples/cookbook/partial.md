@@ -68,4 +68,4 @@ A diagnostic can use either of two cases. Let both run and require one success. 
 
 The root succeeds, `cases/coarse` fails and `cases/fine` supplies `0.004`. The CLI reports the failed child even though the overall command succeeds.
 
-`continue` allows the other case to run. `one` evaluates the group after both cases settle. A consumer that declares both producers as required inputs still needs both to succeed. See [the policy table](../../concepts.md#decide-what-happens-after-failure) for the other combinations.
+`continue` allows the other case to run. `one` evaluates the group after both cases settle. A consumer that declares both producers as required inputs still needs both to succeed. See [the policy table](../../concepts/mediation.md#decide-what-happens-after-failure) for the other combinations.

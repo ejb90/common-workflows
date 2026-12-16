@@ -44,6 +44,58 @@ returns zero with status `running`. Run `reconcile DIRECTORY --apply` on the
 submission host after jobs finish. A failed run returns a nonzero exit code. Inspect individual steps too if your success
 policy allows some failures.
 
+## Live progress and debugging
+
+Add `-v` for timestamped progress and committed transitions. Use `-vv` for
+attempt IDs, staging, file checks and scheduler calls. Place the flags before
+or after the command. Messages go to standard error, so you can redirect them
+without mixing them into JSON or payload output.
+
+```sh
+common-workflows -v conduct examples/local.yaml --directory runs/trace
+common-workflows diagnose runs/trace -vv --json > report.json 2> debug.log
+```
+
+Verbosity applies to this invocation. For a Slurm run, use it again on
+`reconcile` to see the next scheduler queries. Local callback messages go to
+`callback.log` beside the attempt's `stdout` and `stderr`.
+
+## diagnose
+
+Start with the run, then select a full address or an attempt ID for timings,
+file checks and untruncated paths. Inspection uses saved evidence, even when
+the shared filesystem is offline. Paths describe expected locations. The
+command does not check whether those files still exist.
+
+```sh
+common-workflows diagnose runs/demo
+common-workflows diagnose runs/demo --step demo/total
+common-workflows diagnose runs/demo --json
+common-workflows diagnose runs/demo --events
+common-workflows diagnose runs/demo --export
+```
+
+A zero Bash exit can accompany a failed output check. Inspect the failed
+task before investigating downstream skips. A tolerated failure can appear
+in a successful workflow. Policy explanations are inferred from the saved
+tree. Older runs may lack timings or detailed checks.
+
+Use `--attempt ID` to select by attempt. Selection limits steps and events.
+Counts and `through_event` always describe the whole run. Choose one format.
+
+| Option | Result |
+| --- | --- |
+| `--json` | Version 1 report with typed checks, paths relative to the local or shared root, timestamps and observations. |
+| `--events` | JSON Lines ordered by sequence. A filtered selection may have gaps. |
+| `--export` | Prints the path to a new owner-only directory under `diagnostics/` containing `report.json`, `schema.json` and `events.jsonl`. |
+
+Check `schema_version` before consuming a report. Readers should ignore
+additional fields within version 1. Exports omit commands, raw errors,
+absolute run roots and log contents. Review file names, addresses and
+cluster metadata before sharing. Regenerating an export leaves results
+unchanged. See [Slurm observations](guides/slurm.md#inspect-slurm-evidence)
+for the optional `--refresh` flag.
+
 ## viz
 
 Pass the run **directory** to inspect saved state. The default tree shows

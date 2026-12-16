@@ -14,7 +14,7 @@ from .engine import TERMINAL, Steps, boundary
 from .files import check_inputs, copy_reused, stage, verify
 from .local import drain
 from .models import Workflow, resolve, warnings_for
-from .store import Row, Store, rows, run_row, uses_slurm
+from .store import Row, Store, record, rows, run_row, uses_slurm
 
 
 @dataclass(frozen=True)
@@ -104,6 +104,7 @@ def _reuse(
                 "outputs": r["outputs"],
                 "started_ns": r["started_ns"],
                 "reused": 1,
+                "evidence": {"prior_attempt": r["attempt"]},
             }
     return result
 
@@ -197,6 +198,7 @@ def resume(directory: Path, *, jobs: int = 4) -> Run:
         if run_row(c)["status"] != "paused":
             raise ValueError("Run is no longer paused")
         c.exec_driver_sql("UPDATE run SET status='running',stop_after=NULL")
+        record(c, None, "running", previous="paused", source="resume")
         db.decide(c)
     drain(db, jobs)
     return _handle(db)

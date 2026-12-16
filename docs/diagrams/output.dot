@@ -1,0 +1,6 @@
+digraph output {
+  graph [rankdir=LR, bgcolor="transparent", pad=0.2];
+  node [shape=box, style="rounded,filled", fillcolor="#e4f3f1", color="#287d78", fontname="Helvetica", fontcolor="#173c39"];
+  edge [color="#39736e", fontname="Helvetica", fontsize=10];
+  exit [label="Zero exit"]; checks [label="Check path, size, text, time"]; hash [label="Record content hash"]; pass [label="Success"]; fail [label="Verification failure"]; exit -> checks; checks -> hash [label="pass"]; hash -> pass; checks -> fail [label="fail"];
+}

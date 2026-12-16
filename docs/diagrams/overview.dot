@@ -1,0 +1,6 @@
+digraph overview {
+  graph [rankdir=LR, bgcolor="transparent", pad=0.2];
+  node [shape=box, style="rounded,filled", fillcolor="#e4f3f1", color="#287d78", fontname="Helvetica", fontcolor="#173c39"];
+  edge [color="#39736e", fontname="Helvetica", fontsize=10];
+  spec [label="Python or YAML"]; tree [label="Resolved workflow"]; stage [label="Stage inputs"]; run [label="Execute tasks"]; check [label="Verify outputs"]; db [label="SQLite run history",shape=cylinder]; spec -> tree -> stage -> run -> check; tree -> db; check -> db;
+}

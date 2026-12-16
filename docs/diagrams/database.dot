@@ -1,0 +1,6 @@
+digraph database {
+  graph [rankdir=LR, bgcolor="transparent", pad=0.2];
+  node [shape=box, style="rounded,filled", fillcolor="#e4f3f1", color="#287d78", fontname="Helvetica", fontcolor="#173c39"];
+  edge [color="#39736e", fontname="Helvetica", fontsize=10];
+  host [label="Submission host"]; db [label="Local SQLite",shape=cylinder]; shared [label="Shared files and receipts",shape=folder]; compute [label="Compute node"]; host -> db [dir=both]; host -> shared [dir=both]; compute -> shared [dir=both];
+}

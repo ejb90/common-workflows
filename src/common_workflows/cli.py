@@ -1,6 +1,7 @@
 """Operator commands for local and Slurm runs."""
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from rich.tree import Tree
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import api, batch, local, slurm
+from .diagnostics import diagnose, export_diagnostics, render_report
 from .models import SlurmScheduler, Task, resolve, warnings_for
 from .specification import load_spec
 from .store import Store
@@ -25,25 +27,56 @@ class Commands(click.Group):
             raise click.ClickException(str(exc)) from exc
 
 
+def _verbosity(ctx: click.Context, param: click.Parameter, value: int) -> None:
+    if not value or ctx.resilient_parsing:
+        return
+    logger = logging.getLogger("common_workflows")
+    if "cw_handler" not in ctx.meta:
+        previous = logger.level
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+        )
+        logger.addHandler(handler)
+        ctx.meta["cw_handler"] = handler
+
+        def restore() -> None:
+            logger.removeHandler(handler)
+            logger.setLevel(previous)
+
+        ctx.find_root().call_on_close(restore)
+    ctx.meta["cw_verbose"] = ctx.meta.get("cw_verbose", 0) + value
+    logger.setLevel(logging.DEBUG if ctx.meta["cw_verbose"] > 1 else logging.INFO)
+
+
+verbose = click.option(
+    "-v",
+    "--verbose",
+    count=True,
+    callback=_verbosity,
+    expose_value=False,
+    help="Show progress on stderr. Repeat for debug details.",
+)
+
+
 @click.group(cls=Commands)
+@verbose
 def main() -> None:
     """Run trusted Bash and Slurm workflows."""
 
 
 def report(run: api.Run) -> None:
     click.echo(f"{run.status}  {run.id}  {run.directory}")
-    info = api.inspect_run(run.directory)
-    for a, r in info["steps"].items():
-        if r["state"] == "failed":
-            click.echo(f"{a}: {r['detail'] or 'failed'}", err=True)
-    if run.status == "running" and info.get("shared_directory"):
-        for a, r in info["steps"].items():
-            if r["job_id"] and r["state"] in batch.IN_FLIGHT:
-                click.echo(f"{a}  Slurm {r['job_id']}")
+    info = diagnose(run.directory)
+    if run.status != "succeeded" or info.counts.get("failed"):
+        click.echo(render_report(info, problems_only=True), err=True)
+    if run.status == "running" and any(d.backend == "slurm" for d in info.steps):
         click.echo("Run reconcile --apply on the submission host to advance the workflow.")
         return
     if run.status not in {"succeeded", "paused"}:
-        raise click.ClickException("Run did not succeed. Inspect with viz or reconcile.")
+        raise click.ClickException(
+            "Run did not succeed. Use diagnose DIRECTORY for saved evidence."
+        )
 
 
 jobs_option = click.option("--jobs", type=click.IntRange(min=1), default=4, show_default=True)
@@ -51,6 +84,7 @@ run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=Tru
 
 
 @main.command()
+@verbose
 @click.argument("files", nargs=-1, required=True, type=click.Path(path_type=Path))
 @click.option("--directory", type=click.Path(path_type=Path), help="New run directory.")
 @click.option(
@@ -74,6 +108,7 @@ def conduct(
     jobs: int,
 ) -> None:
     """Merge YAML files in order and execute their trusted shell commands."""
+    logging.getLogger(__name__).info("Resolving %d specification file(s)", len(files))
     workflow, origins = load_spec(*files)
     if dry_run:
         steps = resolve(workflow)
@@ -121,6 +156,7 @@ def conduct(
 
 
 @main.command()
+@verbose
 @run_arg
 @click.argument("attempt")
 def mediate(directory: Path, attempt: str) -> None:
@@ -129,6 +165,7 @@ def mediate(directory: Path, attempt: str) -> None:
 
 
 @main.command()
+@verbose
 @run_arg
 @click.option("--json", "as_json", is_flag=True)
 @click.option("--timeline", is_flag=True)
@@ -136,6 +173,10 @@ def mediate(directory: Path, attempt: str) -> None:
 def viz(directory: Path, as_json: bool, timeline: bool, as_table: bool) -> None:
     """Show the state tree, transition history or machine-readable report."""
     data = api.inspect_run(directory)
+    if not (as_json or timeline) and any(
+        r["state"] in {"failed", "skipped"} for r in data["steps"].values()
+    ):
+        click.echo(render_report(diagnose(directory), problems_only=True))
     if as_json:
         click.echo(json.dumps(data))
     elif as_table:
@@ -175,6 +216,7 @@ def viz(directory: Path, as_json: bool, timeline: bool, as_table: bool) -> None:
 
 
 @main.command()
+@verbose
 @run_arg
 @click.option("--apply", is_flag=True)
 @click.option("--fail-attempt", help="Mark a confirmed stopped attempt failed.")
@@ -183,10 +225,14 @@ def reconcile(directory: Path, apply: bool, jobs: int, fail_attempt: str | None)
     """Preview recovery. Use --apply to replay receipts and drain pending work."""
     for line in local.reconcile(directory, apply=apply, jobs=jobs, fail_attempt=fail_attempt):
         click.echo(line)
-    click.echo(api.inspect_run(directory)["status"])
+    info = diagnose(directory)
+    if apply and (info.status != "succeeded" or info.counts.get("failed")):
+        click.echo(render_report(info, problems_only=True), err=True)
+    click.echo(info.status)
 
 
 @main.command()
+@verbose
 @run_arg
 @jobs_option
 def resume(directory: Path, jobs: int) -> None:
@@ -195,7 +241,46 @@ def resume(directory: Path, jobs: int) -> None:
 
 
 @main.command()
+@verbose
 @run_arg
 def cancel(directory: Path) -> None:
     """Close admission and request termination by the foreground launcher."""
     click.echo(api.cancel(directory).status)
+
+
+@main.command("diagnose")
+@verbose
+@run_arg
+@click.option("--step", help="Full occurrence address.")
+@click.option("--attempt", help="Select one saved attempt ID.")
+@click.option(
+    "--refresh", is_flag=True, help="Save optional Slurm observations without advancing work."
+)
+@click.option("--json", "as_json", is_flag=True, help="Versioned JSON report.")
+@click.option("--events", is_flag=True, help="Stream the selected events as JSON Lines.")
+@click.option(
+    "--export", is_flag=True, help="Publish JSON, schema and JSON Lines under diagnostics/."
+)
+def diagnostic_command(
+    directory: Path,
+    step: str | None,
+    attempt: str | None,
+    refresh: bool,
+    as_json: bool,
+    events: bool,
+    export: bool,
+) -> None:
+    """Explain outcomes from saved evidence. Select one step for log paths and timings."""
+    if sum((as_json, events, export)) > 1:
+        raise click.UsageError("Choose one of --json, --events or --export")
+    if export:
+        click.echo(export_diagnostics(directory, step=step, attempt=attempt, refresh=refresh))
+        return
+    info = diagnose(directory, step=step, attempt=attempt, refresh=refresh)
+    if as_json:
+        click.echo(info.model_dump_json(indent=2))
+    elif events:
+        for event in info.events:
+            click.echo(event.model_dump_json())
+    else:
+        click.echo(render_report(info, detailed=bool(step or attempt)))

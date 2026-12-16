@@ -7,6 +7,7 @@ import math
 import re
 from abc import ABC, abstractmethod
 from datetime import timedelta
+from functools import cached_property
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -113,10 +114,16 @@ class SlurmScheduler(_Spec):
 
     _seconds = field_validator("wallclock", "max_wallclock", mode="before")(_duration)
 
-    @field_validator("wallclock")
-    @classmethod
-    def _round_minutes(cls, value: int | None) -> int | None:
-        return None if value is None else ((value + 59) // 60) * 60
+    @cached_property
+    def requested_seconds(self) -> int | None:
+        """Original limit, excluded from equality and the effective allocation profile."""
+        return self.wallclock
+
+    def model_post_init(self, context: object) -> None:
+        # Keep the effective profile serialisation compatible with existing snapshots.
+        seconds = self.requested_seconds
+        if seconds is not None:
+            object.__setattr__(self, "wallclock", ((seconds + 59) // 60) * 60)
 
     @model_validator(mode="before")
     @classmethod

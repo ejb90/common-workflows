@@ -7,7 +7,7 @@
 [![Checks](https://github.com/ejb90/common-workflows/actions/workflows/ci.yml/badge.svg)](https://github.com/ejb90/common-workflows/actions/workflows/ci.yml)
 [![Documentation](https://github.com/ejb90/common-workflows/actions/workflows/pages.yml/badge.svg)](https://ejb90.github.io/common-workflows/)
 
-common-workflows composes nested serial and parallel Bash tasks from Python or YAML. Runs retain logs and execution history for inspection and recovery. Slurm support is experimental and awaits live cluster validation.
+common-workflows composes nested serial and parallel Bash tasks from Python or YAML. Runs retain logs and execution history for inspection and recovery. Slurm support is experimental. It has passed isolated single-node tests and awaits site validation.
 
 Part of the [Common Tools suite](https://ejb90.github.io/common-tools/).
 
@@ -20,9 +20,13 @@ uv sync --locked
 uv run --locked common-workflows conduct examples/local.yaml --dry-run
 uv run --locked common-workflows conduct examples/local.yaml --directory demo
 uv run --locked common-workflows viz demo
+uv run --locked common-workflows diagnose demo --step demo/total
 ```
 
 Use a new directory for each run. Review commands before running them, since they execute with your permissions.
+
+Add `-v` for live progress or `-vv` for debug output on stderr. See
+[diagnostics](docs/cli.md#diagnose) for offline reports and JSON exports.
 
 ## Documentation
 
@@ -38,6 +42,8 @@ Run the documentation build and checks from the repository root.
 uv run --locked --group docs mkdocs build --strict
 uv run --locked pytest -q
 ```
+
+Run the shared scenarios with local Bash and simulated Slurm using `uv run --locked pytest -v tests/test_workflows.py`. Run them on a disposable Slurm cluster with `bash integration/slurm/run.sh`. For interactive development, see [the persistent Docker guide](docs/guides/development.md#keep-slurm-running-while-editing). No host Slurm installation is required.
 
 ## Contributing
 

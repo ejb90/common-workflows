@@ -1,0 +1,6 @@
+digraph restart {
+  graph [rankdir=LR, bgcolor="transparent", pad=0.2];
+  node [shape=box, style="rounded,filled", fillcolor="#e4f3f1", color="#287d78", fontname="Helvetica", fontcolor="#173c39"];
+  edge [color="#39736e", fontname="Helvetica", fontsize=10];
+  prior [label="Prior run"]; validate [label="Validate prerequisites"]; fork [label="New run"]; resume [label="Execute remaining steps"]; prior -> validate -> fork -> resume;
+}

@@ -1,12 +1,13 @@
 """Submission-host decisions for Slurm. Compute nodes only write files."""
 
+import logging
 from pathlib import Path
 from uuid import uuid4
 
 from . import arrays, slurm
 from .engine import Steps
 from .models import SlurmScheduler, Task
-from .store import Row, Store, record, rows, status, step_row, update
+from .store import Row, Store, now, observe, record, rows, status, step_row, update
 
 IN_FLIGHT = {"submitted", "running", "submitting"}
 FAILED = {
@@ -81,8 +82,14 @@ def _reject(db: Store, batch: list[Row], reason: str) -> None:
         for row in batch:
             a = row["address"]
             if step_row(c, a)["state"] == "submitting":
-                update(c, a, "cancelled" if status(c) == "cancelling" else "failed", detail=reason)
-        db.decide(c)
+                update(
+                    c,
+                    a,
+                    "cancelled" if status(c) == "cancelling" else "failed",
+                    source="submission",
+                    detail=reason,
+                )
+        db.decide(c, batch[0]["address"])
 
 
 def dispatch(db: Store) -> bool:
@@ -106,6 +113,9 @@ def dispatch(db: Store) -> bool:
         _reject(db, batch, "Submission withdrawn")
         return True
     try:
+        logging.getLogger(__name__).info(
+            "Submitting %s (%d tasks)", first["batch_token"], len(batch)
+        )
         job = slurm.submit(profile, script, first["batch_token"], len(batch))
     except slurm.RejectedError as exc:
         _reject(db, batch, str(exc))
@@ -123,9 +133,23 @@ def dispatch(db: Store) -> bool:
             a = r["address"]
             job_id = job if len(batch) == 1 else f"{job}_{r['array_index']}"
             if step_row(c, a)["state"] == "submitting":
-                update(c, a, "submitted", job_id=job_id, scheduler_state="SUBMITTED")
+                update(
+                    c,
+                    a,
+                    "submitted",
+                    job_id=job_id,
+                    scheduler_state="SUBMITTED",
+                    source="sbatch",
+                    evidence={
+                        "job_id": job_id,
+                        "batch_token": first["batch_token"],
+                        "array_index": r["array_index"],
+                    },
+                    **({"cluster": getattr(job, "cluster", None)} if db.diagnostics else {}),
+                )
                 record(c, a, "slurm", job_id)
         cancelling = status(c) == "cancelling"
+    logging.getLogger(__name__).info("Slurm acknowledged %s as job %s", first["batch_token"], job)
     if cancelling:
         cancel_jobs(db)
     return True
@@ -155,12 +179,16 @@ def cancel_jobs(db: Store) -> None:
         raise slurm.SchedulerError("; ".join(errors))
 
 
-def _exit_code(shared: Path, attempt: str) -> int | None:
+def read_receipt(shared: Path, attempt: str) -> tuple[int | None, str]:
     try:
         code = int((shared / "attempts" / attempt / "exit").read_text())
-    except (OSError, ValueError):
-        return None
-    return code if 0 <= code <= 255 else None
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError:
+        return None, "unreadable"
+    except ValueError:
+        return None, "malformed"
+    return (code, "valid") if 0 <= code <= 255 else (None, "malformed")
 
 
 def inspect_batch(
@@ -170,13 +198,35 @@ def inspect_batch(
     assert db.shared
     tasks = [r for r in current.values() if r["backend"] == "slurm" and r["state"] in IN_FLIGHT]
     ids = [r["job_id"] for r in tasks if r["job_id"]]
-    observations = slurm.inspect_jobs(ids) if ids else {}
+    evidence: dict[str, dict[str, str]] = {}
+    at = now()
+    try:
+        observations = slurm.inspect_jobs(ids, evidence=evidence) if ids else {}
+    except slurm.SchedulerError:
+        if apply and db.diagnostics:
+            with db.write() as c:
+                for row in tasks:
+                    if row["job_id"]:
+                        observe(c, row, "scheduler", {"availability": "query_failed"}, at)
+        raise
     report = []
+    if not apply:
+        with db.read() as c:
+            cancelling = status(c) == "cancelling"
     for r in tasks:
         a, attempt = r["address"], r["attempt"]
         job = r["job_id"]
         observed = observations.get(job)
-        code = _exit_code(db.shared, attempt)
+        code, receipt = read_receipt(db.shared, attempt)
+        facts: Row = {
+            **evidence.get(job, {}),
+            "availability": "available" if observed else "delayed" if job else "unconfirmed",
+            "receipt": receipt,
+            "receipt_code": code,
+        }
+        logging.getLogger(__name__).debug(
+            "%s job %s state=%s receipt=%s exit=%s", a, job, observed, receipt, code
+        )
         state = r["state"]
         detail = None
         if observed in FAILED:
@@ -192,23 +242,45 @@ def inspect_batch(
             else:
                 report.append(
                     f"{a}: unresolved {job or r['batch_token']} attempt {attempt}, "
-                    f"Slurm {observed or 'unknown'}, receipt {code}"
+                    f"Slurm {observed or 'unknown'}, receipt {code} ({receipt})"
                 )
+                if apply and db.diagnostics:
+                    with db.write() as c:
+                        if step_row(c, a)["state"] == r["state"]:
+                            observe(c, r, "scheduler", facts, at)
                 continue
         elif observed == "RUNNING":
             state = "running"
-        report.append(f"{a}: Slurm {job} {observed or 'unknown'} → {state}")
+        message = f"{a}: Slurm {job} {observed or 'unknown'}"
+        if observed == "PENDING" and facts.get("reason"):
+            message += f" ({facts['reason']})"
         if not apply:
+            if state in {"verify", "failed"} and cancelling:
+                state = "cancelled"
+            report.append(f"{message} → {state}")
             continue
         with db.write() as c:
             latest = step_row(c, a)
             if latest["state"] != r["state"] or latest["job_id"] != job:
                 continue
+            observe(c, r, "scheduler", facts, at)
             if state in {"verify", "failed"}:
                 if status(c) == "cancelling":
                     state = "cancelled"
-                update(c, a, state, scheduler_state=observed, exit_code=code, detail=detail)
+                update(
+                    c,
+                    a,
+                    state,
+                    source="operator"
+                    if detail == "Operator confirmed interrupted attempt"
+                    else "reconcile",
+                    evidence={"receipt": receipt, "exit_code": code, "scheduler_state": observed},
+                    scheduler_state=observed,
+                    exit_code=code,
+                    detail=detail,
+                )
                 db.decide(c, a)
             elif latest["scheduler_state"] != observed:
                 update(c, a, state, scheduler_state=observed)
+            report.append(f"{message} → {state}")
     return report

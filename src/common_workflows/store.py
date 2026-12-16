@@ -2,10 +2,13 @@
 
 import hashlib
 import json
+import logging
+import platform
 import random
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -20,6 +23,11 @@ from .engine import PENDING, Steps, advance
 from .models import SlurmScheduler, Task, Workflow, resolve
 
 type Row = dict[str, Any]
+log = logging.getLogger(__name__)
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 def digest(data: str) -> str:
@@ -33,8 +41,24 @@ def uses_slurm(steps: Steps) -> bool:
 
 
 def snapshot(workflow: Workflow, origins: Mapping[str, str], steps: Steps) -> str:
+    requested: dict[str, int | None] = {}
+
+    def collect(node: Task | Workflow, prefix: str, inherited: int | None) -> None:
+        address = prefix + node.address_key
+        if isinstance(node.scheduler, SlurmScheduler):
+            inherited = node.scheduler.requested_seconds
+        elif node.scheduler is not None:
+            inherited = node.scheduler.wallclock
+        if isinstance(node, Task):
+            requested[address] = inherited
+        for child in node.children:
+            collect(child, address + "/", inherited)
+
+    collect(workflow, "", None)
     return json.dumps(
         {
+            "requested_seconds": requested,
+            "python": platform.python_version(),
             "version": 1,
             "package": "0.1.0",
             "adapter": "slurm-1" if uses_slurm(steps) else "bash-1",
@@ -83,21 +107,80 @@ def rows(c: Connection) -> dict[str, Row]:
     }
 
 
-def record(c: Connection, a: str | None, state: str, detail: str | None = None) -> None:
-    c.exec_driver_sql("INSERT INTO events(address,state,detail) VALUES(?,?,?)", (a, state, detail))
+def record(
+    c: Connection,
+    a: str | None,
+    state: str,
+    detail: str | None = None,
+    *,
+    previous: str | None = None,
+    source: str = "runner",
+    evidence: Row | None = None,
+) -> None:
+    seq = c.exec_driver_sql(
+        "INSERT INTO events(address,state,detail,timestamp) VALUES(?,?,?,?)",
+        (a, state, detail, now()),
+    ).lastrowid
+    if c.info.get("diagnostics"):
+        c.exec_driver_sql(
+            """INSERT INTO event_evidence(seq,attempt,previous,source,data)
+            VALUES(?,(SELECT attempt FROM steps WHERE address=?),?,?,?)""",
+            (seq, a, previous, source, json.dumps(evidence or {})),
+        )
+    if log.isEnabledFor(logging.INFO):
+        c.info["transitions"].append((a or "run", state, previous, source))
 
 
-def update(c: Connection, a: str, state: str, **fields: Any) -> None:
+def observe(c: Connection, row: Row, source: str, data: Row, at: str) -> None:
+    """Keep freshness for each query and history only when its result changes."""
+    if not c.info.get("diagnostics"):
+        return
+    key = (row["attempt"], source)
+    encoded = json.dumps(data, sort_keys=True)
+    prior = c.exec_driver_sql(
+        "SELECT data,observed_at FROM observations WHERE attempt=? AND source=?", key
+    ).first()
+    if prior and prior[1] > at:
+        return
+    success = at if data.get("availability") == "available" else None
+    c.exec_driver_sql(
+        """INSERT INTO observations VALUES(?,?,?,?,?)
+        ON CONFLICT(attempt,source) DO UPDATE SET observed_at=excluded.observed_at,
+        last_success=coalesce(excluded.last_success,observations.last_success), data=excluded.data""",
+        (*key, at, success, encoded),
+    )
+    if not prior or prior[0] != encoded:
+        record(
+            c,
+            row["address"],
+            "observation",
+            source,
+            source=source,
+            evidence={"observed_at": at, **data},
+        )
+
+
+def update(
+    c: Connection,
+    a: str,
+    state: str,
+    *,
+    source: str = "runner",
+    evidence: Row | None = None,
+    **fields: Any,
+) -> None:
+    previous = c.exec_driver_sql("SELECT state FROM steps WHERE address=?", (a,)).scalar_one()
     fields["state"] = state
     sets = ", ".join(f"{k}=?" for k in fields)
     c.exec_driver_sql(f"UPDATE steps SET {sets} WHERE address=?", (*fields.values(), a))
-    record(c, a, state, fields.get("detail"))
+    record(c, a, state, fields.get("detail"), previous=previous, source=source, evidence=evidence)
 
 
 class Store:
     def __init__(self, directory: Path, *, create: bool = False, shared: Path | None = None):
         self.directory = directory.resolve()
         self.shared = shared
+        self.diagnostics = create
         db = self.directory / "run.sqlite"
         if not create and not db.is_file():
             raise ValueError(f"No run at {directory}")
@@ -121,10 +204,20 @@ class Store:
         else:
             with self.read() as c:
                 row = run_row(c)
+                self.diagnostics = bool(
+                    c.exec_driver_sql(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_evidence'"
+                    ).first()
+                )
             self.workflow, self.steps = decode(row["snapshot"], row["digest"])
             self.shared = Path(row["shared_directory"]) if row.get("shared_directory") else None
             if uses_slurm(self.steps) != bool(self.shared):
                 raise ValueError("Slurm runs require a separate shared directory")
+        log.debug(
+            "Opened %s run store (diagnostics=%s)",
+            "new" if create else "existing",
+            self.diagnostics,
+        )
         self.workspace = (self.shared or self.directory) / "work"
 
     def check_mount(self) -> None:
@@ -153,8 +246,14 @@ class Store:
                     if n == 3 or "locked" not in str(exc):
                         raise
                     time.sleep(random.uniform(0.01, 0.1) * (n + 1))
+            c.info["diagnostics"] = self.diagnostics
+            c.info["transitions"] = []
             yield c
             c.commit()
+            for address, state, previous, source in c.info["transitions"]:
+                log.info(
+                    "%s  %s%s  [%s]", address, f"{previous} -> " if previous else "", state, source
+                )
 
     def initialize(
         self,
@@ -191,7 +290,7 @@ class Store:
                     (a, i, uuid4().hex, uuid4().hex, "waiting", step.scheduler.backend),
                 )
                 if a in reused:
-                    update(c, a, **reused[a])
+                    update(c, a, source="fork", **reused[a])
             self.decide(c)
 
     def decide(self, c: Connection, completed: str | None = None, *, cancel: bool = False) -> None:
@@ -208,10 +307,11 @@ class Store:
         )
         for a, state in result.states.items():
             if states[a] != state:
-                update(c, a, state)
+                cause = completed if state in {"failed", "skipped"} else None
+                update(c, a, state, source="policy", evidence={"trigger": cause} if cause else None)
         if run["status"] != result.status:
             c.exec_driver_sql("UPDATE run SET status=?", (result.status,))
-            record(c, None, result.status)
+            record(c, None, result.status, previous=run["status"], source="policy")
 
     def claim(self) -> Row | None:
         with self.write() as c:
@@ -225,5 +325,5 @@ class Store:
             if row is None:
                 return None
             phase = PENDING[row["state"]]
-            update(c, row["address"], phase)
+            update(c, row["address"], phase, source="claim")
             return dict(row)

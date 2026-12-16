@@ -2,6 +2,8 @@
 
 Declare every file that another step needs or that you intend to reuse after a restart. An `Input` stages a source before the step starts. An `Output` describes a result the step must leave behind. A command can exit successfully and still fail its task if a required result is missing or incomplete.
 
+![External paths and earlier outputs are staged into a step directory](../diagrams/input.svg)
+
 ## Stage an external file
 
 Suppose your solver expects `config/size.txt` in its working directory. Give the input a `destination` to create the parent directory and rename the file during staging. Without a destination, the file keeps its original name.
