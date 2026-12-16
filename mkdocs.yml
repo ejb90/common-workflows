@@ -44,7 +44,6 @@ extra_css:
   - stylesheets/extra.css
 nav:
   - Home: index.md
-  - Contributing: https://ejb90.github.io/common-tools/contributing/
   - Quickstart: quickstart.md
   - Concepts: concepts.md
   - Command line: cli.md
@@ -67,6 +66,8 @@ nav:
       - Restart and recovery: guides/recovery.md
       - Development: guides/development.md
   - API reference: reference/index.md
+  - Contributing: https://ejb90.github.io/common-tools/contributing/
+
 plugins:
   - search
   - mkdocstrings:
