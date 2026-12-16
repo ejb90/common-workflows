@@ -1,5 +1,7 @@
 # common-workflows
 
+Part of the Common Tools suite. [common-tools](https://ejb90.github.io/common-tools/) · [common-analysis](https://ejb90.github.io/common-analysis/) · [common-models](https://ejb90.github.io/common-models/) · [common-qa](https://ejb90.github.io/common-qa/) · [common-workflows](https://ejb90.github.io/common-workflows/)
+
 Use `common_workflows` to run a sequence of Bash tasks, execute independent cases in parallel and collect their results. Describe the steps in Python or YAML. Each run keeps its own working files, logs and execution history so you can inspect a failure or repeat part of the calculation.
 
 [Get started](quickstart.md){ .md-button .md-button--primary }
