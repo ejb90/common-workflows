@@ -6,12 +6,13 @@ Import these names from `common_workflows`. The examples use [pathlib.Path](http
 
 | Model | Required fields | Common options |
 | --- | --- | --- |
-| `Task` | `name`, non-empty `commands` | `key`, `path`, `inputs`, `outputs`, `scheduler`, `result`, `restart`, `checkpoints`, `retry` |
+| `Task` | `name`, non-empty `commands` | `key`, `path`, `inputs`, `outputs`, `scheduler`, `result`, `restart`, `checkpoints`, `retry`, `archive` |
 | `Workflow` | `name`, non-empty `tasks` | Shared step fields plus `mode`, `failure`, `success`, `max_parallel` and root-only `database` and `result_store` |
 | [`Parametrisation`](#expand-a-task-with-parameters) | `values` | `bindings` for task fields |
 | [`ParameterSpace`](#run-a-parameter-grid) | `name`, `template`, `axes` | Workflow settings including `max_parallel` |
 | [`Suite`](#run-a-suite-of-models) | `name`, `workflow`, `directories` | Workflow settings plus discovery and selection filters |
 | [`Database`](../concepts/database.md) | `path` to a new local file | `backend` defaults to `"sqlite"` |
+| [`Archive`](../guides/files.md#archive-outputs) | `name`, `destination` | `outputs` selects declared paths. Omit it for all outputs. |
 | `BashScheduler` | None in Python | `name`, `wallclock` in seconds or as a duration |
 
 See [concepts](../concepts.md) for admission and success rules. Tasks and workflows inherit their common fields from `Step`.

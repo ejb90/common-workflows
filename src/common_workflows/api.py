@@ -244,8 +244,10 @@ def conduct(
                 candidate.is_relative_to(base) for base in (old.directory, old.shared) if base
             ):
                 raise ValueError("Fork outside the prior run directories")
-    if workflow.result_store:
-        root = workflow.result_store.resolve()
+    stores = {profile.destination for step in steps.values() for profile in step.archives}
+    for destination in stores | ({workflow.result_store} if workflow.result_store else set()):
+        root = destination.resolve()
+        label = "result_store" if destination == workflow.result_store else "archive destination"
         for base in (
             path,
             shared,
@@ -254,9 +256,7 @@ def conduct(
             old.shared if old else None,
         ):
             if base and (root.is_relative_to(base) or base.is_relative_to(root)):
-                raise ValueError(
-                    "Keep result_store separate from run, database and shared directories"
-                )
+                raise ValueError(f"Keep {label} separate from run, database and shared directories")
     if shared and shared.exists():
         raise FileExistsError(f"Shared directory already exists: {shared}")
     evidence = validate_reuse(old, steps, start_at) if old and start_at else {}

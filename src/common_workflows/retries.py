@@ -29,7 +29,7 @@ def _matches(policy: Retry, row: Row, source: str, facts: Row) -> bool:
         return bool(
             policy.on
             and policy.on.output_verification
-            and facts.get("reason") != "publication_failed"
+            and facts.get("reason") not in {"publication_failed", "archive_failed"}
         )
     if source not in {"receipt", "reconcile", "launcher"} or scheduler == "CANCELLED":
         return False

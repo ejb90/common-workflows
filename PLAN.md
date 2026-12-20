@@ -8,8 +8,9 @@ checklists, design context and dated verification evidence.
 ## Status
 
 Gates 1–3 are complete. Static suites, parameter grids, file contracts,
-diagnostics, visualization controls, [verified local results](history/simulation-results.md) and
-[checkpoint retries](history/retries.md) are implemented. Gate 5 has passed
+diagnostics, visualization controls, [verified local results](history/simulation-results.md),
+[checkpoint retries](history/retries.md) and [step archives](history/archives.md)
+are implemented. Gate 5 has passed
 simulated and isolated single-node Slurm testing. Real-site acceptance remains
 open. Gate 4 and PostgreSQL are deferred.
 
@@ -29,12 +30,7 @@ open. Gate 4 and PostgreSQL are deferred.
   authorised partition. Measure startup delay and assess allocation deadlines
   when calculating the payload budget.
 
-### 3. Slurm requeue
-
-- [ ] Define opt-in requeue for checkpointed tasks. Track execution generations
-  within a scheduler job, bound restarts and test arrays and cancellation.
-
-### 4. Additional result stores and archiving
+### 3. Additional result stores and archiving
 
 #### Additional storage backends
 
@@ -49,11 +45,9 @@ open. Gate 4 and PostgreSQL are deferred.
 
 #### Archiving
 
-- [ ] Define source selection, destination, provenance and a versioned
-  inventory with checksums. Support selected step outputs and result artifacts.
-- [ ] Copy into a temporary destination, verify checksums and publish atomically
-  where the filesystem permits. Test interrupted transfers, conflicts, repeated
-  execution, changed sources and unsafe links. Keep the source intact.
+- [ ] Support archiving artifacts directly by result ID after the producing
+  run directory is gone. Verify provenance and checksums against the stored
+  result and preserve the source.
 - [ ] Register verified archives as additional result locations. Test reuse and
   forks after relocation without modifying historical runs.
 - [ ] Agree ingestion metadata and directory layout with `common-qa`, then
@@ -67,7 +61,7 @@ Verify Python/YAML equivalence, local Bash and simulated Slurm behaviour,
 checksum failures, missing files, symlinks and unchanged historical runs.
 Keep real-cluster verification separate.
 
-### 5. Shared task directories
+### 4. Shared task directories
 
 - [ ] Define stable occurrence references, ordering, ownership, staging and
   cleanup. Reject concurrent writers and ambiguous references.
@@ -75,6 +69,9 @@ Keep real-cluster verification separate.
 
 ## Gate 5 acceptance
 
+- [ ] Verify scheduler-managed requeue before replacing the current
+  `--no-requeue` flag with user and site settings. Test restarted array
+  elements, stale receipts, cancellation and duplicate successor prevention.
 - [ ] Confirm the manual GitHub Actions workflow on Ubuntu x86-64.
 - [ ] On an authorised test partition, verify mounts, permissions, environment,
   resource limits, accounting and element mapping. Exercise cancellation,

@@ -78,6 +78,7 @@ class StepDiagnostic(BaseModel):
     policy: Row | None = None
     reused: bool
     prior_attempt: str | None = None
+    archives: dict[str, str] = Field(default_factory=dict)
     result_id: str | None = None
     parent_result_id: str | None = None
     exit_code: int | None
@@ -277,6 +278,8 @@ def _step(
         facts = e.evidence
         if e.state != "observation":
             d.timestamps[e.state] = e.timestamp
+        if "archives" in facts:
+            d.archives.update(facts["archives"])
         if e.state == "succeeded" and "result_id" in facts:
             d.result_id = facts["result_id"]
         if "previous_attempt" in facts:
@@ -549,6 +552,8 @@ def render_report(
             lines.append(f"    checkpoint  {name}  {checkpoint['status']}")
         if d.parent_result_id:
             lines.append(f"    restart from  {d.parent_result_id}")
+        for name, location in d.archives.items():
+            lines.append(f"    archive {name}  {location}")
         if d.result_id:
             lines.append(f"    result  {d.result_id}")
         if d.policy:

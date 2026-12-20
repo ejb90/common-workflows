@@ -6,6 +6,7 @@ from .discovery import Model
 from .history import attempts
 from .local import reconcile
 from .models import (
+    Archive,
     BashScheduler,
     CheckpointInput,
     Database,
@@ -30,6 +31,7 @@ from .specification import load_spec
 from .suite import Suite
 
 __all__ = [
+    "Archive",
     "Artifact",
     "BashScheduler",
     "CheckpointInput",

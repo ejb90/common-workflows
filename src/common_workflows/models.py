@@ -383,6 +383,27 @@ def _disjoint(paths: list[Path]) -> None:
             raise ValueError(f"conflicting destinations: {left} and {right}")
 
 
+class Archive(_Spec):
+    """Publish selected verified step outputs to a local directory."""
+
+    name: Key
+    destination: PathValue
+    outputs: list[RelativePath] | None = Field(default=None, min_length=1)
+
+    @field_validator("destination")
+    @classmethod
+    def _destination(cls, path: Path) -> Path:
+        if not path.name.strip() or ".." in path.parts or "\0" in str(path):
+            raise ValueError("expected a dedicated archive destination")
+        return path.absolute()
+
+    @model_validator(mode="after")
+    def _selection(self) -> Self:
+        if self.outputs:
+            _disjoint(self.outputs)
+        return self
+
+
 class Step(_Spec, ABC):
     name: str = Field(min_length=1)
     key: Key | None = None
@@ -390,6 +411,12 @@ class Step(_Spec, ABC):
     inputs: list[Input] = Field(default_factory=list)
     outputs: list[Output] = Field(default_factory=list)
     scheduler: Scheduler | None = None
+
+    archive: Archive | list[Archive] = Field(default_factory=list)
+
+    @property
+    def archives(self) -> list[Archive]:
+        return [self.archive] if isinstance(self.archive, Archive) else self.archive
 
     @field_validator("scheduler", mode="before")
     @classmethod
@@ -413,6 +440,15 @@ class Step(_Spec, ABC):
             raise ValueError("step name cannot be blank")
         if self.key is None:
             _key(self.name)
+        if self.archives:
+            declared = {output.path for output in self.outputs}
+            if not declared:
+                raise ValueError("archive requires declared outputs")
+            if len({profile.name for profile in self.archives}) != len(self.archives):
+                raise ValueError("duplicate archive name")
+            for profile in self.archives:
+                if missing := set(profile.outputs or []) - declared:
+                    raise ValueError(f"archive {profile.name} requires declared outputs: {missing}")
         destinations = [item.destination for item in self.inputs if not item.glob]
         _disjoint(destinations + [output.path for output in self.outputs])
         return self
@@ -542,6 +578,8 @@ class Task(Step):
     @model_serializer(mode="wrap")
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         fields: dict[str, object] = handler(self)
+        if not self.archive:
+            fields.pop("archive", None)
         if not self.checkpoints:
             fields.pop("checkpoints", None)
         for key in ("timeout", "result", "restart", "retry"):
@@ -631,6 +669,8 @@ class Workflow(Step):
     @model_serializer(mode="wrap")
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         fields: dict[str, object] = handler(self)
+        if not self.archive:
+            fields.pop("archive", None)
         if self.result_store is None:
             fields.pop("result_store", None)
         if self.database is None:

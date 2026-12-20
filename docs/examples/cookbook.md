@@ -54,6 +54,7 @@ helper or preview the YAML selection with `conduct --list-models` before running
 | Recipe | What you'll do |
 | --- | --- |
 | [Separate SQLite file](cookbook/runs/database.md) | Store run history on a local disk and reopen it through the run directory. |
+| [Archive verified outputs](cookbook/runs/archive.md) | Save a summary and a full backup of the same calculation. |
 | [Retry from a checkpoint](cookbook/runs/retry.md) | Continue a failed solver in a fresh workspace and inspect both attempts. |
 | [Pause and resume](cookbook/restart.md) | Check the grid before launching a solve in the same run. |
 | [Continue a simulation from a result ID](cookbook/runs/results.md) | Advance a checkpoint and append frames across three independent runs. |

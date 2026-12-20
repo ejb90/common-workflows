@@ -14,12 +14,12 @@ from typing import Any
 
 from sqlalchemy import Connection
 
-from . import batch, retries, slurm
+from . import archiving, batch, retries, slurm
 from .engine import PENDING, TERMINAL
-from .files import _within, verify
+from .files import _directory, _within, verify
 from .models import BashScheduler, Task
 from .reuse import prepare, publish
-from .store import Row, Store, now, observe, record, rows, status, step_row, update
+from .store import Row, Store, now, observe, record, rows, run_row, status, step_row, update
 
 log = logging.getLogger(__name__)
 
@@ -290,14 +290,27 @@ def _perform(db: Store, row: Row) -> None:
         else:
             outputs = verify(step, db.workspace, row["started_ns"], checks)
             captured = retries.capture(db, row, step) if isinstance(step, Task) else {}
-            if isinstance(step, Task) and step.result:
-                result_phase = "publication"
+            if step.archives or (isinstance(step, Task) and step.result):
                 with db.read() as c:
-                    if step_row(c, a)["state"] != phase:
+                    current = step_row(c, a)
+                    if current["state"] != phase or current["attempt"] != row["attempt"]:
                         return
-                    cancelled = status(c) == "cancelling"
-                if not cancelled:
-                    extra["result_id"] = publish(db, step, row, outputs)
+                    run = run_row(c)
+                if run["status"] != "cancelling":
+                    for profile in step.archives:
+                        result_phase = "archive"
+                        location = archiving.publish(
+                            profile,
+                            _directory(step, db.workspace),
+                            outputs,
+                            run_id=run["id"],
+                            address=a,
+                            attempt=row["attempt"],
+                        )
+                        extra.setdefault("archives", {})[profile.name] = str(location)
+                    if isinstance(step, Task) and step.result:
+                        result_phase = "publication"
+                        extra["result_id"] = publish(db, step, row, outputs)
             with db.write() as c:
                 if step_row(c, a)["state"] == phase and step_row(c, a)["attempt"] == row["attempt"]:
                     retries.save(c, row, captured)

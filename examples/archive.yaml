@@ -1,0 +1,16 @@
+archives:
+  summary:
+    destination: .common-workflows/archives
+    outputs: [answer]
+  backup:
+    destination: .common-workflows/archives
+
+workflow:
+  name: study
+  tasks:
+    - name: solve
+      commands: ["echo 42 > answer", "echo complete > solver.log"]
+      outputs:
+        - {path: answer, contains: "42"}
+        - {path: solver.log, contains: complete}
+      archive: [summary, backup]

@@ -9,6 +9,7 @@ from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 from .models import (
     MAX_DEPTH,
     MAX_STEPS,
+    Archive,
     BashScheduler,
     Scheduler,
     SlurmScheduler,
@@ -167,9 +168,21 @@ def _expand(
     python_path: Path | None,
 ) -> Workflow:
     root_keys = {"workflow", "suite", "parameter_space"}
-    unknown = data.keys() - ({"schedulers", "tasks", "workflows", "suites"} | root_keys)
+    unknown = data.keys() - ({"archives", "schedulers", "tasks", "workflows", "suites"} | root_keys)
     if unknown:
         raise ValueError(f"unknown sections: {sorted(unknown)}")
+    archives = {
+        name: Archive.model_validate({**_mapping(raw, name), "name": name})
+        for name, raw in _mapping(data.get("archives", {}), "archives").items()
+    }
+
+    def archive_profile(value: object) -> object:
+        if isinstance(value, str):
+            if value not in archives:
+                raise ValueError(f"unknown archive {value!r}")
+            return archives[value]
+        return value
+
     schedulers = {
         name: _scheduler({"name": name, **_mapping(raw, name)})
         for name, raw in _mapping(data.get("schedulers", {}), "schedulers").items()
@@ -240,6 +253,13 @@ def _expand(
         elif kind:
             fields.setdefault("name", "root")
 
+        if "archive" in fields:
+            selection = fields["archive"]
+            fields["archive"] = (
+                [archive_profile(item) for item in selection]
+                if isinstance(selection, list)
+                else archive_profile(selection)
+            )
         if "retry" in fields:
             fields["retry"] = dict(_mapping(fields["retry"], "retry"))
         for options in (fields, fields.get("retry", {})):

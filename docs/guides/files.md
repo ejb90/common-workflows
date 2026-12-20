@@ -164,3 +164,29 @@ assert "FINISHED" in step["detail"]
 - Keep symbolic links and special files out of declared output trees and input directory contents. File checks reject them.
 - Expect the launcher to read the contents of declared files to compute SHA-256 digests. Directory digests include descendant names and contents. Declaring a whole results directory includes the cost of reading every file, including logs.
 - Keep original input sources and declared results available and unchanged. A [fork](recovery.md#fork-from-a-step) copies the declared results of reused steps. Scratch files outside those results stay in the original run.
+
+## Archive outputs
+
+Use `archive` on a task or workflow to keep a copy of its verified outputs.
+In Python, pass one `Archive` or a list. In YAML, define destinations in the
+top-level `archives` mapping and refer to them by name on the step, for
+example `archive: backup` or `archive: [summary, backup]`.
+
+Set `outputs` on an archive to select paths from the step's declared
+outputs. Omit it to include all declared outputs. Relative destinations
+start in the directory where you invoke the runner. For Slurm, choose a
+destination writable from the submission host. Keep it separate from the
+run directory, database and shared workspace.
+
+The runner publishes each archive at the end of output verification.
+A publication failure prevents the step from succeeding. Each
+`<destination>/<run_id>/<step_address>/<attempt>/<name>/` contains a
+`manifest.json` and a `files/` tree preserving the relative output paths.
+Use `common-workflows diagnose DIRECTORY --step ADDRESS` to find the published
+paths. The runner verifies each copy before publishing it by directory rename.
+If a later archive fails, earlier copies remain available. The failure reason
+is `archive_failed` and an output verification retry policy will not rerun the
+command. A fork reuses successful prerequisites without archiving them again.
+
+See [Archive verified outputs](../examples/cookbook/runs/archive.md) for
+a full backup and a smaller summary from the same task.
