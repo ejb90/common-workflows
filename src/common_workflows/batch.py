@@ -272,6 +272,7 @@ def inspect_batch(
                         observe(c, row, "scheduler", {"availability": "query_failed"}, at)
         raise
     report = []
+    cancelling = False
     if not apply:
         with db.read() as c:
             cancelling = status(c) == "cancelling"

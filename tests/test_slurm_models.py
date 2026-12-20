@@ -133,7 +133,7 @@ def test_implicit_local_execution_rejected_in_mixed_tree():
     solve = Task(name="solve", commands=["solve"], scheduler=SlurmScheduler())
     collect = Task(name="collect", commands=["collect"])
     nested = Workflow(name="post", tasks=[collect])
-    with pytest.raises(ValueError, match="explicit BashScheduler.*login node: root/post/collect"):
+    with pytest.raises(ValueError, match=r"explicit BashScheduler.*login node: root/post/collect"):
         resolve(Workflow(name="root", tasks=[solve, nested]))
     steps = resolve(Workflow(name="root", scheduler=BashScheduler(), tasks=[solve, nested]))
     assert isinstance(steps["root/post/collect"].scheduler, BashScheduler)

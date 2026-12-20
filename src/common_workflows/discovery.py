@@ -114,7 +114,7 @@ def discover_models(
 def _terms(value: object) -> Iterator[str]:
     if isinstance(value, dict):
         for key, child in value.items():
-            yield key.casefold()
+            yield str(key).casefold()
             yield from _terms(child)
     elif isinstance(value, list):
         for child in value:

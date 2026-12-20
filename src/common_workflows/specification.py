@@ -1,7 +1,7 @@
 """Safe composition of trusted YAML workflow specifications."""
 
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
@@ -33,7 +33,7 @@ class SuiteFilters(TypedDict, total=False):
 
 def _mapping(value: object, where: str) -> Mapping:
     if isinstance(value, dict):
-        return value
+        return cast(Mapping, value)
     raise ValueError(f"{where} must be a mapping")
 
 
@@ -260,9 +260,11 @@ def _expand(
                 if isinstance(selection, list)
                 else archive_profile(selection)
             )
+        retry: Mapping = {}
         if "retry" in fields:
-            fields["retry"] = dict(_mapping(fields["retry"], "retry"))
-        for options in (fields, fields.get("retry", {})):
+            retry = dict(_mapping(fields["retry"], "retry"))
+            fields["retry"] = retry
+        for options in (fields, retry):
             profile = options.get("scheduler")
             if isinstance(profile, str):
                 if profile not in schedulers:

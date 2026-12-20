@@ -120,7 +120,7 @@ def test_reject_invalid_specs(tmp_path: Path, spec: str, message: str) -> None:
 
 
 def test_reject_incompatible_override(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="incompatible override at workflow.tasks"):
+    with pytest.raises(ValueError, match=r"incompatible override at workflow\.tasks"):
         load_spec(
             write(tmp_path / "a.yml", "workflow: {tasks: [one]}"),
             write(tmp_path / "b.yml", "workflow: {tasks: one}"),

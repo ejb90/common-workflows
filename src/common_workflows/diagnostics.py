@@ -424,7 +424,7 @@ def diagnose(
                 match = c.exec_driver_sql(
                     "SELECT address FROM steps WHERE attempt=?", (attempt,)
                 ).scalar_one_or_none()
-            if not match or (step is not None and match != step):
+            if not isinstance(match, str) or not match or (step is not None and match != step):
                 raise ValueError("Refresh requires a current attempt matching the step")
             step = match
         accounting.refresh(db, step)

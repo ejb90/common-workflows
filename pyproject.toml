@@ -22,18 +22,33 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 docs = ["mkdocs>=1.6,<2", "mkdocs-material>=9.8,<10", "mkdocstrings[python]>=1.0.8,<2"]
-dev = ["pytest>=8", "hypothesis", "ruff", "mypy", "types-PyYAML"]
+dev = ["pytest>=8", "hypothesis", "ruff>=0.14,<1", "ty>=1.1,<2", "types-PyYAML"]
 nox = ["nox>=2026.10.20,<2027"]
-
-[tool.mypy]
-strict = true
-files = ["src"]
-python_version = "3.12"
-
-[tool.ruff]
-line-length = 100
-[tool.ruff.lint]
-extend-select = ["I"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/docs", "/mkdocs.yml", "/tests", "/examples", "/README.md", "/PLAN.md", "/uv.lock", "/noxfile.py"]
+
+[tool.ruff]
+# Infer the Python target from each project's requires-python.
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W", "I", "B", "C4", "UP", "SIM", "RUF"]
+
+[tool.ruff.format]
+# Example pages embed source files and MkDocs include directives.
+exclude = ["docs/examples/*.md"]
+
+[tool.ty.analysis]
+strict-equality-semantics = true
+strict-generic-narrowing = true
+
+[tool.ty.rules]
+blanket-ignore-comment = "error"
+division-by-zero = "error"
+dynamic-function-decorator-return = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
+unsound-assignment = "error"
+unsupported-dynamic-base = "error"

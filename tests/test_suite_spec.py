@@ -123,7 +123,7 @@ workflow:
     ],
 )
 def test_require_exactly_one_root(tmp_path: Path, contents: str) -> None:
-    with pytest.raises(ValueError, match="workflow.*suite|suite.*workflow"):
+    with pytest.raises(ValueError, match=r"workflow.*suite|suite.*workflow"):
         load_spec(write(tmp_path / "invalid.yaml", contents))
 
 

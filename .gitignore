@@ -1,15 +1,74 @@
-# Python-generated files
+# Operating system and editor files
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+*.swp
+*~
+
+# Python builds and environments
 __pycache__/
-*.py[oc]
+*.py[codz]
+*.so
 build/
 dist/
 wheels/
 *.egg-info
+*.egg
+.eggs/
+.venv/
+venv/
+env/
+.env
+.envrc
+.abstra/
+.pixi/
+.pdm-python
+.pdm-build/
+__pypackages__/
+.pypirc
+.streamlit/secrets.toml
 
-# Virtual environments
-.venv
-.nox/
-
+# Tests, analysis and documentation
+.pytest_cache/
+.ruff_cache/
+.ty_cache/
+.mypy_cache/
 .hypothesis/
-.common-workflows/
+.nox/
+.tox/
+.ipynb_checkpoints/
+.cache/
+.coverage
+.coverage.*
+coverage.xml
+junit.xml
+htmlcov/
 /site/
+docs/_build/
+
+# Local analysis and workflow output
+/processed/
+.common-workflows/
+*.log
+*.pid
+*.rdb
+*.aof
+db.sqlite3
+db.sqlite3-journal
+
+# QA data and generated reports
+common_qa_output/
+common_qa_archive/
+common_qa_policies/
+qa_tool_output/
+qa_tool_archive/
+qa_tool_policies/
+/*.duckdb
+mlflow/
+store.*/
+artifacts/
+runs.db.bak
+performance_comparison/generated*
+old_dbs/
+old/

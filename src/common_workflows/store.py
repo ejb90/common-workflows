@@ -6,7 +6,7 @@ import logging
 import platform
 import random
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -268,14 +268,14 @@ class Store:
                 raise ValueError("Shared directory belongs to a different run")
 
     @contextmanager
-    def read(self) -> Iterator[Connection]:
+    def read(self) -> Generator[Connection]:
         with self.engine.connect() as c:
             c.info["diagnostics"] = self.diagnostics
             c.exec_driver_sql("BEGIN")
             yield c
 
     @contextmanager
-    def write(self) -> Iterator[Connection]:
+    def write(self) -> Generator[Connection]:
         with self.engine.connect() as c:
             for n in range(4):
                 try:
@@ -362,7 +362,7 @@ class Store:
         run = c.exec_driver_sql("SELECT status, stop_after FROM run").mappings().one()
         if run["status"] == "paused" and not cancel:
             return
-        states = {a: s for a, s in c.exec_driver_sql("SELECT address,state FROM steps")}
+        states = dict(iter(c.exec_driver_sql("SELECT address,state FROM steps")))
         if (
             completed
             and states[completed] == "failed"

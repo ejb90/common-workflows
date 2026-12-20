@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import batch, checkpoints, retries, slurm
-from .archiving import archive_result as archive_result  # noqa: PLC0414
+from .archiving import archive_result as archive_result
 from .engine import TERMINAL, Steps, boundary
 from .files import _fingerprint, _within, copy_reused, verify
 from .local import drain
@@ -107,7 +107,7 @@ def validate_reuse(old: Store, steps: Steps, start: str) -> dict[str, Row]:
         step = steps[a]
         # Ancestors can have changed successors. Their own policies must still match.
         exclude = {"tasks", "database"} if a in ancestors else {"database"}
-        if type(prior) != type(step) or prior.model_dump(exclude=exclude) != step.model_dump(
+        if type(prior) is not type(step) or prior.model_dump(exclude=exclude) != step.model_dump(
             exclude=exclude
         ):
             errors.append(f"{a}: definition changed")

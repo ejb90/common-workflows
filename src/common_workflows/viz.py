@@ -33,7 +33,7 @@ def load_view(columns: str | None, expression: str | None, config: Path | None) 
         if not isinstance(section, dict):
             raise ValueError(f"{config} requires a [viz] table")
         if unknown := section.keys() - {"columns", "filter"}:
-            raise ValueError(f"Unknown [viz] settings: {', '.join(sorted(unknown))}")
+            raise ValueError(f"Unknown [viz] settings: {', '.join(sorted(map(str, unknown)))}")
         settings = section
 
     if columns is None:

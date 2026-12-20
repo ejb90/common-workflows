@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -153,10 +154,8 @@ def _launch(db: Store, row: Row, step: Task) -> None:
                     try:
                         if step.timeout is not None:
                             proc.terminate()
-                            try:
+                            with suppress(subprocess.TimeoutExpired):
                                 proc.wait(timeout=1)
-                            except subprocess.TimeoutExpired:
-                                pass
                         if proc.poll() is None and not (base / "exit").exists():
                             os.killpg(proc.pid, signal.SIGKILL)
                     except ProcessLookupError:

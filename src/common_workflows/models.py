@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from datetime import timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self, cast
 
 from pydantic import (
     AfterValidator,
@@ -155,6 +155,7 @@ class SlurmScheduler(_Spec):
     def _layout(cls, value: object) -> object:
         if not isinstance(value, dict):
             return value
+        value = cast(dict[str, Any], value)
         # Leave invalid fields untouched so strict validation identifies them.
         fields = ("nodes", "ntasks_per_node", "ntasks")
         if any(not isinstance(value[k], int) or value[k] <= 0 for k in fields if k in value):
@@ -311,7 +312,7 @@ class Input(_Spec):
     @model_serializer(mode="wrap")
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         # Old snapshots compare the resolved model against the saved fields.
-        fields: dict[str, object] = handler(self)
+        fields = cast(dict[str, object], handler(self))
         for name in ("source_template", "glob", "permissions", "owner", "group"):
             if getattr(self, name) == type(self).model_fields[name].default:
                 fields.pop(name, None)
@@ -361,7 +362,7 @@ class Output(_Spec):
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
-        fields: dict[str, object] = handler(self)
+        fields = cast(dict[str, object], handler(self))
         for name in (
             "max_size",
             "exact_size",
@@ -605,7 +606,7 @@ class Task(Step):
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
-        fields: dict[str, object] = handler(self)
+        fields = cast(dict[str, object], handler(self))
         if not self.archive:
             fields.pop("archive", None)
         if not self.checkpoints:
@@ -698,7 +699,7 @@ class Workflow(Step):
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
-        fields: dict[str, object] = handler(self)
+        fields = cast(dict[str, object], handler(self))
         if not self.archive:
             fields.pop("archive", None)
         if self.result_store is None:

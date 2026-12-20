@@ -128,7 +128,7 @@ Run pytest directly to check only the current project interpreter.
 uv run --locked pytest -q
 uv run --locked ruff check
 uv run --locked ruff format --check
-uv run --locked mypy src
+uv run --locked ty check src
 uv build
 ```
 
