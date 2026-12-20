@@ -127,8 +127,8 @@ for active and completed steps, and pending steps may need to stage files.
 For complete runs with the bundled sample data, see the
 [model suite examples](../examples/cookbook.md#model-suites).
 
-Suite construction currently uses Python. A YAML `suite` section and CLI
-options for selecting and listing models are planned.
+For YAML, see [suite definitions](../examples/yaml.md#run-a-model-suite)
+and [CLI selection options](../cli.md#select-models).
 
 ## Declare file contracts
 

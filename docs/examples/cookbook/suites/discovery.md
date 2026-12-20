@@ -4,8 +4,7 @@ Before launching a large study, inspect exactly which directories the suite will
 This example searches two catalogues and one overlapping directory. It skips
 `trial` and finds `baseline` just once, even though two roots lead to it.
 
-Run from the checkout root. Both tabs use Python for discovery. The YAML tab
-loads the task definition from a separate file.
+Save the file in the checkout root and run it from there.
 
 === "Python"
 
@@ -34,37 +33,20 @@ loads the task definition from a separate file.
 
 === "YAML"
 
-    Save the template as `discovery.yaml`.
+    Save as `discovery.yaml` and run `uv run common-workflows conduct discovery.yaml --list-models`.
 
     ```yaml
-    workflow:
-      name: inspect
-      tasks:
-        - name: list
-          commands: ['ls "$CW_MODEL_INPUTS"']
-    ```
-
-    Save the driver as `discovery.py` beside it and run `uv run python discovery.py`.
-
-    ```python
-    from pathlib import Path
-
-    from common_workflows import Suite, load_spec
-
-    models = Path("examples/models")
-    template, _ = load_spec(Path("discovery.yaml"))
-    workflow = Suite(
-        name="inventory",
-        workflow=template,
-        directories=[models, models / "baseline", Path("examples/catalogue")],
-        max_depth=1,
-        exclude=[".git", ".venv", "tri*"],
-        follow_symlinks=False,
-    )
-    found = workflow.discover()
-    assert [model.name for model in found] == ["baseline", "fine", "remote"]
-    for model in found:
-        print(model.name, model.directory)
+    suite:
+      name: inventory
+      directories: [examples/models, examples/models/baseline, examples/catalogue]
+      max_depth: 1
+      exclude: [.git, .venv, "tri*"]
+      follow_symlinks: false
+      workflow:
+        name: inspect
+        tasks:
+          - name: list
+            commands: ['ls "$CW_MODEL_INPUTS"']
     ```
 
 ## Try changing the search

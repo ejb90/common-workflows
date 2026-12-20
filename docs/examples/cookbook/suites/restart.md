@@ -48,49 +48,29 @@ task to add them.
 
 === "YAML"
 
-    Save the model workflow as `restart.yaml` in the checkout root.
+    Save as `restart.yaml` and run `uv run common-workflows conduct restart.yaml --stop-after study/cases`.
 
     ```yaml
     workflow:
-      name: mesh
+      name: study
       tasks:
-        - name: read
-          commands: ['cat "$CW_MODEL_INPUTS/cells.txt" > count']
-          outputs: [{path: count, min_size: 1}]
+        - suite:
+            name: cases
+            directories: [examples/models]
+            names: [baseline, fine]
+            workflow:
+              name: mesh
+              tasks:
+                - name: read
+                  commands: ['cat "$CW_MODEL_INPUTS/cells.txt" > count']
+                  outputs: [{path: count, min_size: 1}]
+        - name: total
+          inputs:
+            - {producer: study/cases/baseline/read, source: count, destination: baseline}
+            - {producer: study/cases/fine/read, source: count, destination: fine}
+          commands: ["read -r a < baseline", "read -r b < fine", "echo $((a + b)) > result"]
+          outputs: [{path: result, min_size: 1}]
     ```
 
-    Python loads the template and builds the suite. Save this as `restart.py`
-    beside the YAML file and run `uv run python restart.py` from the checkout root.
-
-    ```python
-    from common_workflows import Input, Output, Suite, Task, Workflow, conduct, resume, load_spec
-
-    template, _ = load_spec("restart.yaml")
-    names = ["baseline", "fine"]
-    cases = Suite(name="cases", workflow=template, directories=["examples/models"], names=names)
-    total = Task(
-        name="total",
-        inputs=[
-            Input(producer=f"study/cases/{name}/read", source="count", destination=name)
-            for name in names
-        ],
-        commands=["read -r a < baseline", "read -r b < fine", "echo $((a + b)) > result"],
-        outputs=[Output(path="result", min_size=1)],
-    )
-    workflow = Workflow(name="study", tasks=[cases, total])
-    run = conduct(workflow, stop_after="study/cases")
-    assert run.status == "paused"
-    work = run.directory / "work/study"
-    assert not (work / "total").exists()
-    assert [int((work / "cases" / name / "read/count").read_text()) for name in names] == [100, 400]
-
-    finished = resume(run.directory)
-    assert finished.id == run.id and finished.status == "succeeded"
-    result = (work / "total/result").read_text().strip()
-    assert result == "500"
-    print(result)
-    ```
-
-The script prints `500`. Resume uses the saved selection and verifies the
-completed work. The two input destinations keep the counts distinct regardless
-of which model finished first.
+Use the directory printed at the pause to run `uv run common-workflows resume RUN_DIRECTORY`.
+The total in `work/study/total/result` should be `500`. Resume uses the saved selection and verifies the completed work.

@@ -82,7 +82,7 @@ validate. YAML nulls and empty values such as `wallclock:` are rejected.
 
 ## Reuse a definition
 
-The `tasks` and `workflows` sections share a namespace. Reference a definition
+The `tasks`, `workflows` and `suites` sections share a namespace. Reference a definition
 by name, or give each placement a distinct `key` when using the same definition
 twice under one parent. This standalone example also uses a named workflow as
 its root.
@@ -152,3 +152,27 @@ Validation also rejects recursive references, empty groups and unknown fields.
 The expansion budget is 10,000 steps with at most 32 levels including the
 root. A preview cannot establish whether a command will succeed or produce
 the expected files. Those checks happen during execution.
+
+## Run a model suite
+
+Choose exactly one root after merging the layers, either `workflow:` or
+`suite:`. In `examples/suite.yaml`, the suite runs the named `simulation`
+workflow once per model. The search path `models` is relative to the file
+that declares `directories`, so it points to `examples/models` even when
+another layer changes the filters.
+
+```yaml
+--8<-- "examples/suite.yaml"
+```
+
+```sh
+uv run common-workflows conduct examples/suite.yaml --list-models
+uv run common-workflows conduct examples/suite.yaml --name fine --directory runs/fine
+cat runs/fine/work/study/fine/count/count
+```
+
+The preview lists three models. The run selects only `fine` and writes `400`.
+You can also [define the template inline](cookbook/suites/first.md) or
+[nest a suite](cookbook/suites/restart.md) under a workflow’s `tasks`.
+To reuse a suite, put its fields under a name in `suites` and reference that
+name in a task list or as the value of the `suite` root.

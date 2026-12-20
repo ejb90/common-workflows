@@ -46,6 +46,33 @@ returns zero with status `running`. Run `reconcile DIRECTORY --apply` on the
 submission host after jobs finish. A failed run returns a nonzero exit code. Inspect individual steps too if your success
 policy allows some failures.
 
+### Select models
+
+Use the [sample suite](examples/yaml.md#run-a-model-suite) to preview the
+two production models, then narrow the selection to the fine mesh.
+
+```sh
+common-workflows conduct examples/suite.yaml --keyword production --list-models
+common-workflows conduct examples/suite.yaml --keyword production --keyword fine --dry-run
+```
+
+| Option | Effect |
+| --- | --- |
+| `--name NAME` | Repeat to accept any exact model name. |
+| `--keyword TEXT` | Repeat to search metadata keys and values by case-insensitive substring. |
+| `--keyword-logic MODE` | Require all keywords (default) or any keyword. |
+| `--filter-logic MODE` | When both groups are present, require both (default) or either. |
+| `--list-models` | Print JSON with a count, names and directories for each suite under `selections`. |
+
+Each supplied option overrides its YAML field for every suite in the run.
+Repeated values replace the corresponding list. For example, `--name fine`
+replaces `names` and keeps any YAML `keywords`. Pass `and` or `or` to either
+logic option. A selection must match at least one model per suite.
+
+`--dry-run` includes the same selections and an ordered list of expanded
+step addresses in `steps`. Both previews read model definitions without
+creating a run, writing a database or contacting Slurm.
+
 ## Live progress and debugging
 
 Add `-v` for timestamped progress and committed transitions. Use `-vv` for

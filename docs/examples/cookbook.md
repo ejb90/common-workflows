@@ -21,9 +21,8 @@ and database file each time a recipe names them explicitly.
 ## Model suites
 
 [Run your first suite](cookbook/suites/first.md) with three small models in
-`examples/models/`. The Python tab defines the whole study in Python. The YAML
-tab pairs a YAML workflow template with a Python driver that selects and runs
-the models. Both versions use the same files.
+`examples/models/`. Each tab defines the complete study. Use the Python
+helper or preview the YAML selection with `conduct --list-models` before running it.
 
 ### Find and select models
 

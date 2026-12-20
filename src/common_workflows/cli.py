@@ -3,7 +3,7 @@
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import click
 from rich.console import Console
@@ -14,8 +14,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import api, batch, local, slurm
 from .diagnostics import diagnose, export_diagnostics, render_report
-from .models import Database, SlurmScheduler, Task, resolve, warnings_for
-from .specification import load_spec
+from .models import Database, SlurmScheduler, Task, _definition, resolve, warnings_for
+from .specification import SuiteFilters, load_spec
 from .store import Store
 
 
@@ -83,6 +83,17 @@ jobs_option = click.option("--jobs", type=click.IntRange(min=1), default=4, show
 run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=True, file_okay=False))
 
 
+def _selection_counts(selections: dict[str, Any]) -> dict[str, Any]:
+    return {
+        address: {
+            **selection,
+            "count": len(selection["models"]),
+            "template_suites": _selection_counts(selection["template_suites"]),
+        }
+        for address, selection in selections.items()
+    }
+
+
 @main.command()
 @verbose
 @click.argument("files", nargs=-1, type=click.Path(path_type=Path))
@@ -96,7 +107,28 @@ run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=Tru
     type=click.Path(path_type=Path),
     help="New shared Slurm workspace, separate from the local run database.",
 )
-@click.option("--dry-run", is_flag=True)
+@click.option(
+    "--dry-run", is_flag=True, help="Preview selections, expanded steps and scripts as JSON."
+)
+@click.option("--list-models", is_flag=True, help="Show selected suite models without running.")
+@click.option(
+    "--name",
+    "names",
+    multiple=True,
+    help="Select an exact model name. Repeat to replace the YAML names list.",
+)
+@click.option(
+    "--keyword",
+    "keywords",
+    multiple=True,
+    help="Search model metadata. Repeat to replace the YAML keywords list.",
+)
+@click.option(
+    "--keyword-logic", type=click.Choice(["and", "or"]), help="Require all or any keywords."
+)
+@click.option(
+    "--filter-logic", type=click.Choice(["and", "or"]), help="Combine name and keyword matches."
+)
 @click.option("--prior", type=click.Path(path_type=Path))
 @click.option("--start-at")
 @click.option("--stop-after")
@@ -108,6 +140,11 @@ def conduct(
     directory: Path | None,
     shared_directory: Path | None,
     dry_run: bool,
+    list_models: bool,
+    names: tuple[str, ...],
+    keywords: tuple[str, ...],
+    keyword_logic: Literal["and", "or"] | None,
+    filter_logic: Literal["and", "or"] | None,
     prior: Path | None,
     start_at: str | None,
     stop_after: str | None,
@@ -120,7 +157,23 @@ def conduct(
     if not files:
         raise click.UsageError("Supply a YAML file or --spec")
     logging.getLogger(__name__).info("Resolving %d specification file(s)", len(files))
-    workflow, origins = load_spec(*files)
+    filters: SuiteFilters = {}
+    if names:
+        filters["names"] = list(names)
+    if keywords:
+        filters["keywords"] = list(keywords)
+    if keyword_logic is not None:
+        filters["keyword_logic"] = keyword_logic
+    if filter_logic is not None:
+        filters["filter_logic"] = filter_logic
+    workflow, origins = load_spec(*files, suite_filters=filters if filters or list_models else None)
+    selections: dict[str, Any] = {}
+    if list_models or dry_run:
+        _definition(workflow, selections)
+        selections = _selection_counts(selections)
+    if list_models and not dry_run:
+        click.echo(json.dumps({"selections": selections}, indent=2))
+        return
     if database is not None:
         workflow = workflow.model_copy(update={"database": Database(path=database)})
     if dry_run:
@@ -135,6 +188,7 @@ def conduct(
                 {
                     "workflow": next(iter(steps.values())).model_dump(mode="json"),
                     "origins": origins,
+                    **({"selections": selections, "steps": list(steps)} if selections else {}),
                     "warnings": warnings_for(workflow),
                     "array_candidates": batch.preview_arrays(steps),
                     "slurm": {

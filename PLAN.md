@@ -1,14 +1,11 @@
 # Common Workflows design and delivery plan
 
 **Current status** — Gates 1–3 are implemented for Python 3.12–3.14.
-[Static suite phases 1–3](#static-suites-and-database-configuration) are complete.
-Python callers can select models, build a parallel suite and run it with a
-configurable SQLite location. The [Examples](docs/examples/cookbook.md)
+[Static suite phases 1–4](#static-suites-and-database-configuration) are complete.
+Python and [YAML](examples/suite.yaml) can run a parallel suite with a
+configurable SQLite location. The [CLI](docs/cli.md#select-models) can filter
+models and preview selections before launch. The [Examples](docs/examples/cookbook.md)
 section has 17 recipes, including six for suites.
-
-**Next for suites** — Finish [phase 4](#4-specification-cli-and-verification)
-with native YAML suite definitions, CLI filters and selection previews.
-The current suite examples pair a YAML workflow template with a Python driver.
 
 **Project gates** — Gate 4 covers runtime expansion and remains deferred, as
 does PostgreSQL. Gate 5 has passed simulated and isolated single-node Slurm
@@ -104,22 +101,31 @@ ordinary workflow engine, mediation and recovery paths. One run owns the tree.
 - [x] Organise [Examples](docs/examples/cookbook.md) into workflow structure,
   model suites, files and execution policies, and run history and recovery.
   Test nested navigation and compare Python examples with resolved YAML
-  workflows. The six [suite recipes](docs/examples/cookbook.md#model-suites)
-  use bundled models and a Python driver for the YAML template.
-- [ ] Add a native `suite:` root alongside the existing `workflow:` option.
-  Require exactly one root. Support inline suites, named workflow templates
-  and search directories relative to the declaring YAML layer.
-- [ ] Extend `conduct` with repeatable `--name` and `--keyword`, plus
-  `--keyword-logic` and `--filter-logic`. Explicit CLI lists replace their
-  corresponding YAML lists. Keep one execution command.
-- [ ] Add `--list-models` to show selected names, paths and counts. Include
-  selection and expanded steps in `--dry-run`. Verify that both modes leave
-  run directories, databases and schedulers untouched.
-- [ ] Test layered overrides, invalid roots, nested references and Python/YAML
-  equivalence. Convert the suite YAML tabs to native definitions and update
-  the CLI guide and README.
+  workflows.
+- [x] Accept exactly one `suite:` or `workflow:` root after merging layers.
+  Support inline suites, reusable `suites`, named workflow templates and
+  search directories relative to the declaring layer.
+- [x] Extend `conduct` with repeatable `--name` and `--keyword`, plus
+  `--keyword-logic` and `--filter-logic`. Each explicit list replaces its YAML
+  counterpart in every suite used by the run.
+- [x] Show selected names, directories and counts with `--list-models`.
+  Include selections and expanded step addresses in `--dry-run`. Verify that
+  both previews leave run directories, databases and schedulers untouched.
+- [x] [Test](tests/test_suite_spec.py) layered overrides, invalid roots,
+  nested references and Python/YAML equivalence. Convert the six
+  [suite recipes](docs/examples/cookbook.md#model-suites) to native YAML
+  and update the CLI guide and README.
 
 ### Verification evidence
+
+- Phase 4 passed the full Nox matrix with 362 passes and two skips each on
+  Python 3.12 and 3.13, and 364 passes on 3.14. This includes 14 new
+  specification and CLI cases. Ruff, mypy and strict MkDocs passed.
+- A fresh wheel installation ran all six native YAML recipes with local Bash.
+  The nested study paused after the suite and resumed to produce `500`.
+  The bundled suite selected two production models in both previews.
+  A filtered run wrote `400` and applied the packaged SQLite migrations
+  to a custom database. The Slurm preview ran offline.
 
 - The full Nox matrix after the Python suite implementation passed with 339
   tests and two skips each on Python 3.12 and 3.13, and 341 passes on 3.14.
@@ -171,7 +177,7 @@ Run staging and verification that require filesystem access as recorded actions 
 
 ### YAML composition
 
-Use a safe YAML loader with duplicate-key rejection and Pydantic v2 models shared with Python. Accept named schedulers, tasks, reusable workflows plus a root workflow. Resolve references after merging files in CLI order. Require a backend in the profile or a site default so a resource request cannot silently run on the login host.
+Use a safe YAML loader with duplicate-key rejection and Pydantic v2 models shared with Python. Accept named schedulers, tasks, workflows and suites with one workflow or suite root. Resolve references after merging files in CLI order. Require a backend in the profile or a site default so a resource request cannot silently run on the login host.
 
 - Merge mappings recursively. Later scalar values win. Replace entire lists, including commands and child order. Reject incompatible types and ambiguous nulls. Use an explicit removal operation for inherited optional keys.
 - Resolve source paths relative to the declaring file, preserving file and key provenance through overrides. Show the effective specification and origins in dry-run output.

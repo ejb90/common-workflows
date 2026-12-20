@@ -55,7 +55,7 @@ def test_cookbook_navigation() -> None:
     ids=lambda page: page.relative_to(ROOT / "docs").as_posix(),
 )
 def test_workflow_tabs(page: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Execute both examples when the YAML tab has a Python driver."""
+    """Compare each executed Python example with its complete YAML definition."""
     text = page.read_text(encoding="utf-8")
     assert re.findall(r'^=== "(.+)"$', text, re.MULTILINE) == ["Python", "YAML"]
     python, yaml = text.split('=== "YAML"')
@@ -75,10 +75,5 @@ def test_workflow_tabs(page: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     else:
         spec.write_text(definition, encoding="utf-8")
     workflow = runpy.run_path(script, run_name="__main__")["workflow"]
-    if page.is_relative_to(COOKBOOK / "suites"):
-        driver = Path(f"{page.stem}_driver.py")
-        driver.write_text(extract(yaml, "python"), encoding="utf-8")
-        loaded = runpy.run_path(str(driver), run_name="__main__")["workflow"]
-    else:
-        loaded, _ = load_spec(spec)
+    loaded, _ = load_spec(spec)
     assert resolve(workflow) == resolve(loaded)

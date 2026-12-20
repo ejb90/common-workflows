@@ -127,7 +127,8 @@ Keep each fenced Python example self-contained. The documentation tests run stan
 
 For each [workflow example](../examples/cookbook.md), add one page under `docs/examples/cookbook/` and register it in `mkdocs.yml`. Put one complete Python example in the Python tab and the corresponding specification and shell commands in the YAML tab. Bind the root workflow to `workflow` in Python. The tests execute that script in a fresh directory, load the YAML and compare the resolved steps. Group related recipes under a topic in the **Examples** navigation and link each page from the [examples index](../examples/cookbook.md). The tests find recipes recursively and check that each appears in the navigation.
 
-For a suite recipe under `docs/examples/cookbook/suites/`, put the workflow template in the YAML tab and include a Python driver in the same tab. The driver loads the template from a YAML file named after the page, builds the suite and binds its root to `workflow`. Both tabs run with the bundled `examples/` data in a temporary directory. Use fresh run directories and assert the expected results.
+For suite recipes, define a `suite:` root or nest a suite in a workflow’s `tasks`.
+Use the bundled `examples/` data and resolve search directories relative to the YAML file.
 
 For the [composition guide](../examples/yaml.md), include the bundled YAML files as snippets to keep them aligned with the CLI tests.
 

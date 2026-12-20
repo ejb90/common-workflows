@@ -1,0 +1,11 @@
+workflows:
+  simulation:
+    tasks:
+      - name: count
+        commands: ['cat "$CW_MODEL_INPUTS/cells.txt" > count']
+        outputs: [{path: count, min_size: 1}]
+suite:
+  name: study
+  directories: [models]
+  workflow: simulation
+  max_parallel: 2

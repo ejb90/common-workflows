@@ -28,9 +28,16 @@ Use a new directory for each run. Review commands before running them, since the
 Each run stores its history in `run.sqlite` by default. To choose a separate
 local file, see [database configuration](docs/concepts/database.md).
 
-To run one workflow in parallel across directories containing `model.yaml`,
-use the [Python Suite helper](docs/reference/index.md#run-a-suite-of-models).
+Run a workflow across model directories with a [YAML suite](examples/suite.yaml)
+or the [Python Suite helper](docs/reference/index.md#run-a-suite-of-models).
 Each selected model gets its own workspace and shares the suite's run history.
+
+```sh
+uv run --locked common-workflows conduct examples/suite.yaml --keyword production --list-models
+uv run --locked common-workflows conduct examples/suite.yaml --name fine --dry-run
+uv run --locked common-workflows conduct examples/suite.yaml --name fine --directory study
+```
+
 [Try the suite examples](docs/examples/cookbook.md#model-suites) with the bundled
 models, from selecting cases to combining their results.
 
