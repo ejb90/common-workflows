@@ -123,3 +123,150 @@ def test_missing_and_linked_outputs(tmp_path: Path) -> None:
     (tmp_path / "solve/result").symlink_to(tmp_path / "missing")
     with pytest.raises(ValueError, match="symbolic link"):
         verify(step, tmp_path, 0)
+
+
+def test_glob_expansion_and_conflicts(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    (source / "nested").mkdir(parents=True)
+    (source / "z.txt").write_text("z")
+    (source / "nested/a.txt").write_text("a")
+    (source / ".hidden.txt").write_text("hidden")
+    (tmp_path / "external.txt").write_text("outside")
+    (source / "outside").symlink_to(tmp_path, target_is_directory=True)
+    workspace = tmp_path / "run"
+    item = Input(source=source / "**/*.txt", glob=True, destination="samples")
+    steps = {"solve": task(inputs=[item])}
+    evidence = check_inputs("solve", steps, workspace)
+    assert list(evidence) == ["samples/a.txt", "samples/z.txt"]
+    assert stage("solve", steps, workspace) == evidence
+    (source / "b.txt").write_text("b")
+    assert check_inputs("solve", steps, workspace) != evidence
+
+    (source / "nested/b.txt").write_text("duplicate")
+    with pytest.raises(ValueError, match="conflicting destinations"):
+        stage("solve", steps, tmp_path / "conflict")
+    assert not (tmp_path / "conflict/solve/samples").exists()
+    empty = {"solve": task(inputs=[Input(source=source / "*.missing", glob=True)])}
+    with pytest.raises(ValueError, match="matched no paths"):
+        stage("solve", empty, tmp_path / "empty")
+
+
+def test_glob_cannot_stage_over_outputs_children_or_links(tmp_path: Path) -> None:
+    source = tmp_path / "data"
+    source.mkdir()
+    (source / "result.txt").write_text("data")
+    item = Input(source=source / "*.txt", glob=True)
+    steps = {"solve": task(inputs=[item], outputs=[Output(path="result.txt")])}
+    with pytest.raises(ValueError, match="conflicting destinations"):
+        stage("solve", steps, tmp_path / "output")
+    workflow = Workflow(
+        name="root", inputs=[item], tasks=[Task(name="result.txt", commands=["true"])]
+    )
+    with pytest.raises(ValueError, match="conflicting destinations"):
+        stage("root", resolve(workflow), tmp_path / "children")
+    (source / "link.txt").symlink_to(source / "result.txt")
+    with pytest.raises(ValueError, match="regular file or directory"):
+        stage("solve", {"solve": task(inputs=[item])}, tmp_path / "links")
+
+
+def test_copy_metadata_applies_to_top_level_only(tmp_path: Path) -> None:
+    source = tmp_path / "data"
+    source.mkdir(mode=0o755)
+    (source / "value").write_text("value")
+    (source / "value").chmod(0o644)
+    steps = {
+        "solve": task(
+            inputs=[
+                Input(
+                    source=source,
+                    destination="renamed",
+                    permissions="0700",
+                    owner=os.getuid(),
+                    group=os.getgid(),
+                )
+            ]
+        )
+    }
+    stage("solve", steps, tmp_path / "run")
+    target = tmp_path / "run/solve/renamed"
+    assert target.stat().st_mode & 0o777 == 0o700
+    assert (target / "value").stat().st_mode & 0o777 == 0o644
+    assert (target.stat().st_uid, target.stat().st_gid) == (os.getuid(), os.getgid())
+    assert source.stat().st_mode & 0o777 != 0o700
+    with pytest.raises(ValueError, match="copy mode"):
+        Input(source=source, mode="link", permissions="0700")
+
+
+def test_copy_metadata_permission_error_fails_staging(tmp_path: Path, monkeypatch) -> None:
+    def deny(*args, **kwargs):
+        raise PermissionError("ownership change denied")
+
+    monkeypatch.setattr(os, "chown", deny)
+    source = tmp_path / "data"
+    source.write_text("value")
+    steps = {"solve": task(inputs=[Input(source=source, owner=42)])}
+    checks = []
+    with pytest.raises(ValueError, match="ownership change denied"):
+        stage("solve", steps, tmp_path / "run", checks)
+    assert checks[0]["reason"] == "input_metadata_failed"
+    assert source.read_text() == "value"
+
+
+def test_output_long_reverse_search_and_exact_mtime(tmp_path: Path) -> None:
+    path = tmp_path / "solve/result"
+    path.parent.mkdir()
+    text = "✓" + "x" * (2 * 65536) + "✓"
+    content = b"prefix" + text.encode() + b"suffix"
+    path.write_bytes(content)
+    stamp = path.stat().st_mtime_ns
+    options = {
+        "path": "result",
+        "contains": [text, "suffix"],
+        "exact_size": len(content),
+        "mtime": {"operator": "eq", "timestamp_ns": stamp},
+    }
+    for reverse in (False, True):
+        assert verify(task(outputs=[Output(**options, search_from_end=reverse)]), tmp_path, 0)
+    assert verify(task(outputs=[Output(**options, tail_bytes=len(content) - 6)]), tmp_path, 0)
+    checks = []
+    with pytest.raises(ValueError, match="missing text"):
+        verify(task(outputs=[Output(**options, tail_bytes=len(content) - 7)]), tmp_path, 0, checks)
+    assert checks[0]["matched_text_indices"] == [1]
+    os.utime(path, ns=(stamp, stamp - 1))
+    with pytest.raises(ValueError, match="expected mtime eq"):
+        verify(task(outputs=[Output(**options)]), tmp_path, 0)
+
+
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({"max_size": 2}, "output_too_large"),
+        ({"exact_size": 4}, "wrong_output_size"),
+        ({"contains": ["bad", "missing"], "contains_rule": "all"}, "missing_text"),
+        ({"contains": ["other", "missing"], "contains_rule": "any"}, "missing_text"),
+    ],
+)
+def test_expanded_output_failure_evidence(tmp_path: Path, options, reason: str) -> None:
+    (tmp_path / "solve").mkdir()
+    (tmp_path / "solve/result").write_text("bad")
+    checks = []
+    with pytest.raises(ValueError):
+        verify(task(outputs=[Output(path="result", **options)]), tmp_path, 0, checks)
+    assert checks[0]["reason"] == reason
+    assert checks[0]["size_bytes"] == 3
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"contains": []},
+        {"contains": [""]},
+        {"tail_bytes": 2},
+        {"min_size": 2, "max_size": 1},
+        {"exact_size": 1, "max_size": 2},
+        {"kind": "directory", "max_size": 2},
+    ],
+)
+def test_reject_invalid_output_rules(options) -> None:
+    with pytest.raises(ValueError):
+        Output(path="result", **options)

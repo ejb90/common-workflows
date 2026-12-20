@@ -40,8 +40,12 @@ Run the documentation build and checks from the repository root.
 
 ```sh
 uv run --locked --group docs mkdocs build --strict
-uv run --locked pytest -q
+uv run --locked --group nox nox
 ```
+
+Nox runs pytest on Python 3.12, 3.13 and 3.14 in parallel using separate
+environments and `uv.lock`. To run just one version, select a session
+with `-s tests-3.12`.
 
 Run the shared scenarios with local Bash and simulated Slurm using `uv run --locked pytest -v tests/test_workflows.py`. Run them on a disposable Slurm cluster with `bash integration/slurm/run.sh`. For interactive development, see [the persistent Docker guide](docs/guides/development.md#keep-slurm-running-while-editing). No host Slurm installation is required.
 

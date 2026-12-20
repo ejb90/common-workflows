@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import math
 import re
+import sys
 from abc import ABC, abstractmethod
 from datetime import timedelta
 from functools import cached_property
@@ -14,16 +15,39 @@ from typing import Annotated, Literal, Self
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StrictBool,
     ValidationInfo,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
 MAX_DEPTH = 32
 MAX_STEPS = 10_000
+_SOURCE_PATH = "{step_path}"
+_SOURCE_ADDRESS = "{step_address}"
+
+
+def _has_wildcard(component: str) -> bool:
+    return any(char in component for char in "*?[")
+
+
+def _render_path(value: object) -> object:
+    if sys.version_info >= (3, 14):
+        from string.templatelib import Template, convert
+
+        if isinstance(value, Template):
+            return "".join(
+                part
+                if isinstance(part, str)
+                else format(convert(part.value, part.conversion), part.format_spec)
+                for part in value
+            )
+    return value
 
 
 def _relative(path: Path) -> Path:
@@ -38,7 +62,8 @@ def _key(value: str) -> str:
     return value
 
 
-RelativePath = Annotated[Path, AfterValidator(_relative)]
+PathValue = Annotated[Path, BeforeValidator(_render_path)]
+RelativePath = Annotated[PathValue, AfterValidator(_relative)]
 Key = Annotated[str, AfterValidator(_key)]
 
 
@@ -195,11 +220,17 @@ Scheduler = Annotated[BashScheduler | SlurmScheduler, Field(discriminator="backe
 
 class Input(_Spec):
     producer: str | None = None
-    source: Path
-    destination: RelativePath = Field(
-        default_factory=lambda data: Path(data["source"].name), validate_default=True
+    source: PathValue
+    source_template: StrictBool = False
+    glob: StrictBool = False
+    destination: PathValue = Field(
+        default_factory=lambda data: Path() if data["glob"] else Path(data["source"].name),
+        validate_default=True,
     )
     mode: Literal["copy", "link"] = "copy"
+    permissions: str | int | None = None
+    owner: str | int | None = None
+    group: str | int | None = None
 
     @field_validator("source")
     @classmethod
@@ -213,19 +244,135 @@ class Input(_Spec):
             _key(part)
         return _relative(source)
 
+    @field_validator("destination")
+    @classmethod
+    def _destination(cls, destination: Path, info: ValidationInfo) -> Path:
+        if (
+            info.data.get("source_template")
+            and not info.data.get("glob")
+            and destination.name in (_SOURCE_PATH, _SOURCE_ADDRESS)
+        ):
+            raise ValueError("give the templated source an explicit destination")
+        return (
+            destination
+            if info.data.get("glob") and destination == Path()
+            else _relative(destination)
+        )
+
+    @field_validator("permissions", mode="before")
+    @classmethod
+    def _permissions(cls, value: object) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, str) and re.fullmatch(r"[0-7]{3,4}", value):
+            value = int(value, 8)
+        if type(value) is not int or not 0 <= value <= 0o777:
+            raise ValueError("permissions must be an octal string or an integer from 0 to 0o777")
+        return value
+
+    @field_validator("owner", "group", mode="before")
+    @classmethod
+    def _identity(cls, value: object) -> object:
+        if value is None or (type(value) is int and 0 <= value < 2**32 - 1):
+            return value
+        if isinstance(value, str) and value.strip() and "\0" not in value:
+            return value
+        raise ValueError("expected a user or group name or a nonnegative POSIX ID")
+
+    @model_validator(mode="after")
+    def _staging(self) -> Self:
+        if self.source_template:
+            if self.producer is not None:
+                raise ValueError("source templates require an external source")
+            parts = self.source.parts
+            first_glob = next(
+                (i for i, part in enumerate(parts) if self.glob and _has_wildcard(part)),
+                len(parts),
+            )
+            placeholders = [
+                i for i, part in enumerate(parts) if part in (_SOURCE_PATH, _SOURCE_ADDRESS)
+            ]
+            if not placeholders or placeholders[-1] >= first_glob or ".." in parts:
+                raise ValueError(
+                    "source templates require {step_path} or {step_address} as path components "
+                    "before any wildcard and cannot contain '..'"
+                )
+        if self.glob:
+            if self.producer is not None:
+                raise ValueError("glob inputs require an external source")
+            if ".." in self.source.parts or not any(map(_has_wildcard, self.source.parts)):
+                raise ValueError("glob sources need a wildcard and cannot contain '..'")
+        if self.mode == "link" and any(
+            setting is not None for setting in (self.permissions, self.owner, self.group)
+        ):
+            raise ValueError("permissions, owner and group require copy mode")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        # Old snapshots compare the resolved model against the saved fields.
+        fields: dict[str, object] = handler(self)
+        for name in ("source_template", "glob", "permissions", "owner", "group"):
+            if getattr(self, name) == type(self).model_fields[name].default:
+                fields.pop(name, None)
+        return fields
+
+
+class MtimeCheck(_Spec):
+    operator: Literal["lt", "le", "eq", "ge", "gt"]
+    timestamp_ns: int = Field(strict=True)
+
 
 class Output(_Spec):
     path: RelativePath
     kind: Literal["file", "directory", "any"] = "file"
     min_size: int | None = Field(default=None, ge=0, strict=True)
-    contains: str | None = None
+    max_size: int | None = Field(default=None, ge=0, strict=True)
+    exact_size: int | None = Field(default=None, ge=0, strict=True)
+    contains: str | list[str] | None = None
+    contains_rule: Literal["all", "any"] = "all"
+    search_from_end: StrictBool = False
+    tail_bytes: int | None = Field(default=None, gt=0, strict=True)
     fresh: StrictBool = False
+    mtime: MtimeCheck | None = None
 
     @model_validator(mode="after")
     def _checks(self) -> Self:
-        if self.kind == "directory" and (self.contains is not None or self.min_size is not None):
+        sizes = (self.min_size, self.max_size, self.exact_size)
+        if self.kind == "directory" and (
+            self.contains is not None or any(size is not None for size in sizes)
+        ):
             raise ValueError("file checks cannot be applied to a directory")
+        if self.exact_size is not None and any(size is not None for size in sizes[:2]):
+            raise ValueError("exact_size cannot be combined with min_size or max_size")
+        if (
+            self.min_size is not None
+            and self.max_size is not None
+            and self.min_size > self.max_size
+        ):
+            raise ValueError("min_size cannot exceed max_size")
+        if isinstance(self.contains, list) and (not self.contains or "" in self.contains):
+            raise ValueError("contains must list at least one nonempty string")
+        if self.contains is None and (
+            self.contains_rule != "all" or self.search_from_end or self.tail_bytes is not None
+        ):
+            raise ValueError("text search options require contains")
         return self
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        fields: dict[str, object] = handler(self)
+        for name in (
+            "max_size",
+            "exact_size",
+            "contains_rule",
+            "search_from_end",
+            "tail_bytes",
+            "mtime",
+        ):
+            if getattr(self, name) == type(self).model_fields[name].default:
+                fields.pop(name, None)
+        return fields
 
 
 def _disjoint(paths: list[Path]) -> None:
@@ -266,7 +413,7 @@ class Step(_Spec, ABC):
             raise ValueError("step name cannot be blank")
         if self.key is None:
             _key(self.name)
-        destinations = [item.destination for item in self.inputs]
+        destinations = [item.destination for item in self.inputs if not item.glob]
         _disjoint(destinations + [output.path for output in self.outputs])
         return self
 
@@ -300,7 +447,7 @@ class Workflow(Step):
     @model_validator(mode="after")
     def _placements(self) -> Self:
         keys: set[str] = set()
-        destinations = [item.destination for item in self.inputs]
+        destinations = [item.destination for item in self.inputs if not item.glob]
         for child in self.tasks:
             key = child.address_key
             if key in keys:

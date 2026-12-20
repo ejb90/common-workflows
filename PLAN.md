@@ -16,8 +16,20 @@ Priorities 1–3 are implemented. See [diagnostics and serialised reports](#diag
 | 6 | Multiple attempts per occurrence | Each step currently holds one attempt. Preserve earlier attempts and their diagnostics before enabling retries. Test stale receipts, attempt selection and legacy recovery. |
 | 7 | Selective retry of failed array elements | Avoid rerunning successful simulations. Use fresh attempts and workspaces, preserve the original map and verify that late receipts cannot release a second reduction. |
 | 8 | Verified simulation results and restart inputs | Allow a later run to consume a named, checksummed result. Prove reuse across runs first, then add recoverable archive relocation and test interrupted copies. |
-| 9 | Richer output checks for large files | Add multi-string rules, size ranges and tail searches. Test chunk boundaries and report failed checks independently of the shell result. |
+| 9 ✓ | Richer output checks for large files | Multi-string rules, size ranges and tail searches are implemented. Verification records failed checks independently of the shell result. |
 | 10 | Staging controls and shared working directories | Define ownership, write isolation and fork behaviour before relaxing path restrictions. Reject concurrent writers and changes through external links. |
+
+### Additional requested items
+
+- [x] Provide a local Nox command for the Python 3.12–3.14 pytest matrix.
+  Run each version in its own environment with dependencies from `uv.lock`.
+  Verified all three sessions in parallel and a filtered Python 3.12 run.
+- [x] Support input destination renaming with the explicit `destination` mapping in Python and YAML.
+- [x] Expand external input globs in source-path order. Reject empty matches, unsafe paths and destination conflicts.
+- [x] Resolve external source templates and wildcard matches at staging time. Allow reusable steps to select files by their resolved path or occurrence address in Python 3.12 and YAML.
+- [x] Accept optional native t-strings for path fields on Python 3.14 and newer. Render and validate concrete paths before snapshotting and keep plain path support on earlier Python versions and in YAML.
+- [x] Support configurable permissions, owner and group for staged input copies.
+- [x] Support explicit `mtime` comparisons and ANY/ALL matching across multiple required output strings.
 
 The isolated Slurm environment has passed locally. Keep [authorised site checks](#slurm-verification-plan) separate. Requeue depends on checkpoint semantics and execution history. PostgreSQL and dynamic expansion remain deferred.
 
@@ -303,27 +315,42 @@ On 2026-12-16 the following probes ran inside the isolated Docker environment, S
 ### Inputs
 
 - [x] Accept absolute external sources and require workspace-relative destinations.
-- [ ] Document absolute external source paths. Decide whether to
-  support absolute destinations. Keep destinations within approved workspace
-  roots by default and validate allowed roots, symlinks and traversal.
-- [ ] Add permissions, owner and group options for staged copies. Specify
-  recursive behavior and whether failure to apply settings fails staging.
-  Reject changes through links to external sources. Report OS permission
-  errors and test unprivileged ownership changes, directories and conflicts.
+- [x] Document absolute external sources. Require destinations inside the step
+  directory and reject traversal and symbolic links in staging paths.
+- [x] Apply permissions, owner and group to each top-level staged copy.
+  Preserve normal copy behavior for descendants and fail staging on a
+  metadata error. Reject metadata settings for symbolic-link inputs.
 
 ### Outputs
 
-- [ ] Extend checks with ALL or ANY required strings, exact sizes and size
-  ranges, and explicit modification time comparisons. Define units, timestamp
-  precision and empty-list behavior. Record observed values and failed checks
-  separately from command exit evidence.
-- [x] Search forward in bounded memory for one UTF-8 string. The file tests
-  cover a multibyte match across the 64 KiB read boundary.
-- [ ] Add reverse chunk searches for large text files. Test matches spanning
-  chunks, split UTF-8 sequences, long patterns,
-  empty files and explicit tail windows. Full content hashing still reads the
-  entire artifact. Evaluate separate evidence policies before claiming an I/O
-  saving.
+- [x] Check ALL or ANY required strings, exact sizes and inclusive size
+  ranges in bytes, and explicit modification time comparisons in Unix
+  nanoseconds. Reject empty lists and record verification evidence separately
+  from the command exit.
+- [x] Search forward in bounded memory for UTF-8 substrings. The file tests
+  cover multibyte matches across 64 KiB read boundaries.
+- [x] Search backward in chunks, optionally within a final byte window.
+  Full content hashing still reads the entire artifact.
+
+See the [file contracts guide](docs/guides/files.md) and the
+[equivalent Python and YAML examples](docs/examples/cookbook/file-contracts.md).
+
+File-contract verification on 2026-12-20 — 308 tests passed on each of Python
+3.12.15, 3.13.18 and 3.14.10, including local Bash and simulated Slurm runs of
+YAML contracts and reusable steps with occurrence-bound sources. Ruff,
+formatting, mypy, strict MkDocs and package builds passed. A fresh Python 3.12
+wheel install ran the YAML recipe and created schema `diagnostics_3`. The
+offline Slurm preview retained `--array=0-2%2`. No cluster runs were used for
+this verification.
+
+Native t-string verification — 310 tests passed on Python 3.14.10. Python
+3.12.15 and 3.13.18 each passed 308 tests and skipped the two native t-string
+cases. Fresh wheel installs verified the native path workflow on Python 3.14,
+the YAML workflow on Python 3.12 and schema `diagnostics_3` on both.
+
+The release snapshot passed 305 tests on Python 3.14 and 303 tests on
+each of Python 3.12 and 3.13, with two version-specific skips on each.
+The earlier working-tree counts included five payload-timeout cases.
 
 ### Shared task directories
 

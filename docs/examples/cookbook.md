@@ -18,6 +18,7 @@ Choose a recipe by what needs to finish before the next task can start. Each pag
 | Give one task different time limits | [Reusable tasks and timeouts](cookbook/reuse.md) | Preview a short test and a full run |
 | Keep useful results after a failure | [Partial success](cookbook/partial.md) | Select a residual from a successful case |
 | Reject incomplete output even after a zero exit | [Output checks and failure](cookbook/checks.md) | Skip publication when a convergence marker is missing |
+| Stage matching inputs and check the report | [Stage and check files](cookbook/file-contracts.md) | Combine samples and look for a completion marker at the end |
 | Inspect an intermediate file before continuing | [Pause and resume](cookbook/restart.md) | Check the grid before launching a solve |
 
 ## Run a recipe

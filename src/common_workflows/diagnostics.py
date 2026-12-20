@@ -43,8 +43,17 @@ class FileCheck(BaseModel):
     sha256: str | None = None
     expected_kind: str | None = None
     minimum_bytes: int | None = None
+    maximum_bytes: int | None = None
+    exact_bytes: int | None = None
     fresh_since_ns: int | None = None
+    mtime_operator: str | None = None
+    expected_mtime_ns: int | None = None
     requires_text: bool = False
+    text_rule: Literal["all", "any"] | None = None
+    text_count: int | None = None
+    matched_text_indices: list[int] | None = None
+    tail_bytes: int | None = None
+    search_from_end: bool | None = None
     mode: str | None = None
     producer: str | None = None
     producer_attempt: str | None = None

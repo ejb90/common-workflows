@@ -12,6 +12,7 @@ from common_workflows import (
     Workflow,
     diagnose,
     inspect_run,
+    load_spec,
     local,
     reconcile,
     resume,
@@ -242,3 +243,90 @@ def test_directory_input_rejects_nested_link(backend, tmp_path):
     steps = backend.run(Workflow(name="study", tasks=[task]), expected="failed")
     assert "regular file or directory" in steps["study/stage"]["detail"]
     assert outside.read_text() == "original"
+
+
+@pytest.mark.parametrize("expected", ["succeeded", "failed"])
+def test_yaml_file_contracts(backend, tmp_path, expected):
+    source = tmp_path / "samples"
+    source.mkdir()
+    (source / "b.txt").write_text("finished\n")
+    (source / "a.txt").write_text("ready\n")
+    (source / "header").write_text("report\n")
+    spec = tmp_path / "contracts.yaml"
+    spec.write_text(
+        f"""
+workflow:
+  name: run
+  tasks:
+    - name: collect
+      inputs:
+        - {{source: samples/header, destination: config/title}}
+        - {{source: "samples/*.txt", glob: true, destination: input, permissions: "0640"}}
+      commands:
+        - cat config/title input/*.txt > result.txt
+      outputs:
+        - path: result.txt
+          min_size: 22
+          max_size: 22
+          contains: [unavailable, finished]
+          contains_rule: {"any" if expected == "succeeded" else "all"}
+          tail_bytes: 9
+          mtime: {{operator: gt, timestamp_ns: 0}}
+    - name: next
+      commands: ["true"]
+"""
+    )
+    workflow, _ = load_spec(spec)
+    steps = backend.run(workflow, expected=expected)
+    directory = backend.work() / "run/collect"
+    assert (directory / "result.txt").read_text() == "report\nready\nfinished\n"
+    assert (directory / "input/a.txt").stat().st_mode & 0o777 == 0o640
+    assert steps["run/collect"]["exit_code"] == 0
+    report = diagnose(backend.root / "run").steps[1]
+    assert report.outputs[0].matched_text_indices == [1]
+    assert report.outputs[0].expected_mtime_ns == 0
+    if expected == "failed":
+        assert report.outputs[0].reason == "missing_text"
+        assert steps["run/next"]["state"] == "skipped"
+
+
+def test_yaml_inputs_bind_to_composed_occurrences_at_staging(backend, tmp_path):
+    spec = tmp_path / "composed.yaml"
+    spec.write_text(
+        """
+tasks:
+  collect:
+    name: collect
+    inputs:
+      - source: "source/{step_path}/*.txt"
+        source_template: true
+        glob: true
+      - source: "metadata/{step_address}/header"
+        source_template: true
+    commands: [cat header sample.txt > report]
+    outputs: [{path: report}]
+workflows:
+  group:
+    path: layout
+    tasks:
+      - {ref: collect, key: "first[1]"}
+      - {ref: collect, key: second}
+workflow:
+  name: run
+  path: work-area
+  tasks: [group]
+"""
+    )
+    workflow, _ = load_spec(spec)
+    assert not (tmp_path / "source").exists()
+    for key, contents in [("first[1]", "first result\n"), ("second", "second result\n")]:
+        source = tmp_path / "source/work-area/layout" / key
+        source.mkdir(parents=True)
+        (source / "sample.txt").write_text(contents)
+        header = tmp_path / "metadata/run/group" / key
+        header.mkdir(parents=True)
+        (header / "header").write_text(f"{key}\n")
+    backend.run(workflow)
+    work = backend.work() / "work-area/layout"
+    assert (work / "first[1]/report").read_text() == "first[1]\nfirst result\n"
+    assert (work / "second/report").read_text() == "second\nsecond result\n"

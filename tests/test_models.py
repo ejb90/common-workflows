@@ -1,10 +1,12 @@
+import sys
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
-from common_workflows import models
+from common_workflows import conduct, models
 from common_workflows.models import (
     BashScheduler,
     Input,
@@ -14,6 +16,49 @@ from common_workflows.models import (
     resolve,
     warnings_for,
 )
+
+requires_t_strings = pytest.mark.skipif(sys.version_info < (3, 14), reason="requires t-strings")
+
+
+@requires_t_strings
+def test_native_templates_render_and_snapshot_paths(tmp_path: Path) -> None:
+    # Keep the test module importable on 3.12 and 3.13.
+    cfg = SimpleNamespace(directory="cases", index=4)
+    task_path = eval("t'{cfg.directory}/step{cfg.index:02d}'", {"cfg": cfg})
+    cfg.directory = "changed"
+    source = tmp_path / "input.txt"
+    source.write_text("ready\n")
+    task = Task(
+        name="step1",
+        path=task_path,
+        inputs=[
+            Input(
+                source=eval("t'{source}'", {"source": source}),
+                destination=eval("t'in/{name!s}.txt'", {"name": "data"}),
+            )
+        ],
+        commands=["cat in/data.txt > result.txt"],
+        outputs=[Output(path=eval("t'result.txt'"))],
+    )
+    workflow = Workflow(name="root", path=eval("t'work'"), tasks=[task])
+    assert task.path == Path("cases/step04")
+    assert resolve(Workflow.model_validate_json(workflow.model_dump_json())) == resolve(workflow)
+    run = conduct(workflow, directory=tmp_path / "run")
+    assert run.status == "succeeded"
+    assert (run.directory / "work/work/cases/step04/result.txt").read_text() == "ready\n"
+
+
+@requires_t_strings
+def test_template_paths_still_reject_traversal() -> None:
+    invalid = eval("t'{parent}/file'", {"parent": ".."})
+    for factory in (
+        lambda: Task(name="step", path=invalid, commands=["true"]),
+        lambda: Input(source="file", destination=invalid),
+        lambda: Input(source=invalid, producer="root/step"),
+        lambda: Output(path=invalid),
+    ):
+        with pytest.raises(ValidationError, match="relative path inside the workspace"):
+            factory()
 
 
 @pytest.mark.parametrize(

@@ -32,6 +32,29 @@ Use [input staging and output checks](../guides/files.md) to make dependencies e
 
 ::: common_workflows.Output
 
+::: common_workflows.MtimeCheck
+
+### Python 3.14 template strings
+
+On Python 3.14 or newer, task and workflow paths, input sources and destinations,
+and output paths also accept native t-strings.
+
+```python title="Python 3.14+"
+from types import SimpleNamespace
+
+from common_workflows import Task
+
+cfg = SimpleNamespace(work_dir="cases")
+step = Task(name="step1", path=t"{cfg.work_dir}/step1", commands=["true"])
+```
+
+Python evaluates the interpolations when creating the template. The model
+applies Python's string conversions and format specifications, then validates
+the resulting path. Run snapshots store the concrete path. On Python 3.12 and
+3.13, use a plain string, f-string or `Path`. YAML continues to use plain strings.
+For input locations that depend on the composed workflow, use the
+[staging-time source placeholders](../guides/files.md#stage-matching-files-and-set-copy-metadata).
+
 ## Load and validate
 
 `load_spec` returns a workflow and its field origins. Pass that origin map to `conduct` to preserve it in the run snapshot. Use `resolve` for inspection and pass the original workflow to `conduct`, which resolves paths itself.

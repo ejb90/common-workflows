@@ -23,6 +23,7 @@ build-backend = "hatchling.build"
 [dependency-groups]
 docs = ["mkdocs>=1.6,<2", "mkdocs-material>=9.8,<10", "mkdocstrings[python]>=1.0.8,<2"]
 dev = ["pytest>=8", "hypothesis", "ruff", "mypy", "types-PyYAML"]
+nox = ["nox>=2026.10.20,<2027"]
 
 [tool.mypy]
 strict = true
@@ -35,4 +36,4 @@ line-length = 100
 extend-select = ["I"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/docs", "/mkdocs.yml", "/tests", "/examples", "/README.md", "/PLAN.md", "/uv.lock"]
+include = ["/src", "/docs", "/mkdocs.yml", "/tests", "/examples", "/README.md", "/PLAN.md", "/uv.lock", "/noxfile.py"]

@@ -16,7 +16,11 @@ uv run --locked --group docs mkdocs build --strict
 uv build
 ```
 
-CI tests Python 3.12, 3.13 and 3.14. For a local matrix use a separate `UV_PROJECT_ENVIRONMENT` for each `uv run --locked --python VERSION pytest -q` invocation. This keeps concurrent runs from replacing one another's interpreters. Check packaged migrations by running the built wheel in a fresh environment.
+CI tests Python 3.12, 3.13 and 3.14. Run the same pytest matrix locally with
+`uv run --locked --group nox nox`. Nox gives each version a separate environment
+and installs from `uv.lock`. Use `-s tests-3.12 -- <pytest arguments>` to select
+a version and pass pytest options. Check packaged migrations by running the
+built wheel in a fresh environment.
 
 ## Code map
 

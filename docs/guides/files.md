@@ -32,7 +32,7 @@ assert (work / "count.txt").read_text().strip() == "144"
 assert (work / "config/size.txt").read_text() == source.read_text()
 ```
 
-Python resolves an external source relative to the current directory when you construct the input. In [YAML](../examples/yaml.md), the base directory belongs to the file that supplied the value. Both forms stage the input in the step's directory. A workflow stages its own inputs once, before its children start.
+External sources accept absolute paths. Python resolves relative sources against the current directory when you construct the input. In [YAML](../examples/yaml.md), the base directory belongs to the file that supplied the value. Both forms stage the input in the step's directory. A workflow stages its own inputs once, before its children start.
 
 | Mode | What the command sees | When to use it |
 | --- | --- | --- |
@@ -41,6 +41,39 @@ Python resolves an external source relative to the current directory when you co
 
 !!! warning "A symbolic link allows writes"
     Treat linked inputs as read-only. A command that writes through the link can change the original file. The launcher runs trusted Bash commands with your permissions. Use a copy if the program may write to its inputs.
+
+## Stage matching files and set copy metadata
+
+Set `glob=True` in Python or `glob: true` in YAML to expand an external source.
+Quote the YAML pattern, for example `"samples/**/*.txt"`. Patterns are case-sensitive
+and support `*`, `?`, bracket expressions and a whole `**` component for recursion.
+Dotfiles require a pattern component that starts with `.`. Expansion skips symbolic
+links when descending directories and rejects symbolic links as matched artifacts.
+The literal prefix follows the same source resolution rules as an ordinary external input.
+
+Matches are sorted by source path and keep their basenames. For a glob,
+`destination` is a receiving directory and defaults to the step directory.
+Staging fails if there are no matches, two destinations overlap, or a match
+would overlap an output or child directory. Matches are expanded at staging
+time and checked again when validating a fork.
+
+For a reusable step, set `source_template=True` in Python or
+`source_template: true` in YAML. An external source such as
+`"samples/{step_path}/*.txt"` uses the step's resolved workspace-relative
+directory. Use `{step_address}` to use its occurrence address instead.
+The placeholders must occupy full path components and precede any wildcard.
+Keep the braces literal in Python. The runner substitutes the occurrence
+values and expands the glob just before staging. The external base directory
+still comes from the Python construction directory or the declaring YAML file.
+
+Copies support `permissions`, `owner` and `group`. Use a quoted octal string
+such as `"0640"` in YAML or an octal string or integer such as `0o640` in Python.
+Ownership accepts user and group names or numeric IDs on the submission host.
+These settings apply to the copied file or to the top-level copied directory.
+Descendants keep their normal copy metadata. A failed metadata change fails
+staging. Links cannot specify these settings.
+
+See [the Python and YAML recipe](../examples/cookbook/file-contracts.md) for a runnable example.
 
 ## Pass a result to another task
 
@@ -94,8 +127,17 @@ The launcher checks task outputs after a zero exit code. A workflow can also dec
 | `path` | The result exists at this relative path. |
 | `kind` | A regular file by default. Choose `"directory"` for a directory or `"any"` for either. |
 | `min_size` | A file contains at least this many bytes. Use `1` to reject empty files. |
-| `contains` | A file contains this exact UTF-8 substring. Use a distinctive completion message. |
+| `max_size` | A file contains at most this many bytes. Combine with `min_size` for an inclusive range. |
+| `exact_size` | A file contains exactly this many bytes. Use on its own or alongside text and time checks. |
+| `contains` | A file contains a UTF-8 substring or matches a list of nonempty substrings. An empty list is invalid. |
+| `contains_rule` | `"all"` (default) requires every substring. `"any"` requires at least one. |
+| `search_from_end` | Read chunks from the end of the file to find late completion messages sooner. |
+| `tail_bytes` | Search only this many final bytes, starting from the end. A match must fit entirely in the window. |
 | `fresh=True` | The modification time is at least the recorded start time after staging. Copying an older file with preserved timestamps can fail this check. |
+| `mtime` | Compare the file or directory's modification time with `timestamp_ns`, an integer Unix timestamp in nanoseconds. Operators are `lt`, `le`, `eq`, `ge` and `gt`. |
+
+Text search reads fixed-size chunks and retains enough bytes to match strings across
+chunk boundaries. A successful check still reads the entire artifact for its content hash.
 
 A completion message can catch a program that returned zero after writing a partial report. Inspect the exit code and verification detail separately.
 

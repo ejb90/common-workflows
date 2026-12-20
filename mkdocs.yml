@@ -67,6 +67,7 @@ nav:
           - Reusable tasks and timeouts: examples/cookbook/reuse.md
           - Partial success: examples/cookbook/partial.md
           - Output checks and failure: examples/cookbook/checks.md
+          - Stage and check files: examples/cookbook/file-contracts.md
           - Pause and resume: examples/cookbook/restart.md
   - Guides:
       - Slurm pilot: guides/slurm.md

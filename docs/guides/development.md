@@ -104,6 +104,17 @@ For example, when a command exits with zero, the callback requests verification.
 
 ## Check a change
 
+Run the full Python 3.12–3.14 pytest matrix with Nox. Each session uses a
+separate environment under `.nox/` and installs from `uv.lock`. Nox runs the
+three sessions in parallel and reports each result.
+
+```sh
+uv run --locked --group nox nox
+uv run --locked --group nox nox -s tests-3.12 -- tests/test_models.py
+```
+
+Run pytest directly to check only the current project interpreter.
+
 ```sh
 uv run --locked pytest -q
 uv run --locked ruff check
