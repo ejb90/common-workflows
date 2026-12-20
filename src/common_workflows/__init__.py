@@ -17,6 +17,8 @@ from .models import (
     Workflow,
     resolve,
 )
+from .parameter_space import ParameterSpace
+from .parametrisation import Parametrisation
 from .specification import load_spec
 from .suite import Suite
 
@@ -28,6 +30,8 @@ __all__ = [
     "Model",
     "MtimeCheck",
     "Output",
+    "ParameterSpace",
+    "Parametrisation",
     "PayloadTimeout",
     "Run",
     "SlurmScheduler",

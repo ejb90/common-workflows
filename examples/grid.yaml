@@ -1,0 +1,12 @@
+tasks:
+  sample:
+    commands: ['printf "%s %s\n" "$CW_PARAM_MESH" "$CW_PARAM_SEED" > choice.txt']
+    outputs: [{path: choice.txt}]
+
+parameter_space:
+  name: study
+  template: sample
+  axes:
+    mesh: {values: [coarse, fine]}
+    seed: {values: [1, 2, 3]}
+  max_parallel: 2

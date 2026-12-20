@@ -15,6 +15,7 @@ and database file each time a recipe names them explicitly.
 | --- | --- |
 | [Serial pipelines](cookbook/serial.md) | Pass a cell count to the next task under a new filename. |
 | [Independent parallel tasks](cookbook/parallel.md) | Run three grids with two active slots. |
+| [Run a parameter grid](cookbook/grid.md) | Vary meshes and seeds and preview a smaller grid. |
 | [Nested workflows](cookbook/nested.md) | Mesh and solve independently for each grid. |
 | [Collect parallel results](cookbook/join.md) | Wait for two branches and add their cell counts. |
 

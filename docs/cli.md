@@ -28,6 +28,7 @@ common-workflows conduct examples/local.yaml --directory runs/demo --jobs 2 --st
 | --- | --- |
 | `FILE...` | Merge one or more YAML files from left to right. |
 | `--spec PATH` | Repeat for each YAML layer in order. Use either this option or positional files for all layers. |
+| `--python FILE:OBJECT` | Import a trusted Python workflow definition. Apply any YAML layers to it before expansion. |
 | `--database PATH` | Override the root [database location](concepts/database.md) with a new SQLite file on local disk. |
 | `--directory PATH` | Create a new run here. The default is a unique directory under `.common-workflows/`. |
 | `--shared-directory PATH` | Required for Slurm. Create a new shared workspace outside the local SQLite run directory. |
@@ -45,6 +46,28 @@ or paused run returns exit code zero. A [Slurm handoff](guides/slurm.md) also
 returns zero with status `running`. Run `reconcile DIRECTORY --apply` on the
 submission host after jobs finish. A failed run returns a nonzero exit code. Inspect individual steps too if your success
 policy allows some failures.
+
+### Preview a parameter grid
+
+Supply a [Python or YAML definition](examples/cookbook/grid.md) and any
+override layers in order.
+
+```sh
+common-workflows conduct --python examples/grid.py:workflow --spec examples/short.yaml --dry-run
+common-workflows conduct --spec examples/grid.yaml --spec examples/short.yaml --dry-run
+```
+
+Importing a Python file can execute code during a preview. Load trusted files
+and put launch calls behind `if __name__ == "__main__":`. Resume and callbacks
+use the saved specification.
+
+The dry-run JSON includes an ordered list of expanded addresses in `steps`.
+Each entry under `parameter_spaces` is keyed by the space's full address.
+It includes an ordered `axes` list, the combination `count`, and `sources`
+mapping each axis to its absolute source filename. The ordered
+`combinations` list gives each child's `key`, typed `values` and full
+`address`. Both previews show `study/case-1` and `study/case-2`. The seed
+axis comes from `examples/short.yaml` in both.
 
 ### Select models
 

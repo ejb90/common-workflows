@@ -83,6 +83,39 @@ jobs_option = click.option("--jobs", type=click.IntRange(min=1), default=4, show
 run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=True, file_okay=False))
 
 
+def _suite_grids(suites: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+    """Map a suite's shared template evidence to its concrete model addresses."""
+
+    def place(root: str, address: str) -> str:
+        if not root:
+            return address
+        _, _, relative = address.partition("/")
+        return f"{root}/{relative}" if relative else root
+
+    spaces = {}
+    for address, suite in suites.items():
+        location = place(prefix, address)
+        for model in suite["models"]:
+            case = f"{location}/{model['key']}"
+            for template, grid in suite.get("template_parameter_spaces", {}).items():
+                spaces[place(case, template)] = grid
+            spaces.update(_suite_grids(suite["template_suites"], case))
+    return spaces
+
+
+def _grid_preview(spaces: dict[str, Any]) -> dict[str, Any]:
+    return {
+        address: {
+            **grid,
+            "count": len(grid["combinations"]),
+            "combinations": [
+                {**case, "address": f"{address}/{case['key']}"} for case in grid["combinations"]
+            ],
+        }
+        for address, grid in spaces.items()
+    }
+
+
 def _selection_counts(selections: dict[str, Any]) -> dict[str, Any]:
     return {
         address: {
@@ -99,6 +132,12 @@ def _selection_counts(selections: dict[str, Any]) -> dict[str, Any]:
 @click.argument("files", nargs=-1, type=click.Path(path_type=Path))
 @click.option(
     "--spec", multiple=True, type=click.Path(path_type=Path), help="YAML layer, repeatable."
+)
+@click.option(
+    "--python",
+    "python_spec",
+    metavar="FILE:OBJECT",
+    help="Load trusted Python before YAML layers. Executes code even during preview.",
 )
 @click.option("--database", type=click.Path(path_type=Path), help="New local SQLite file.")
 @click.option("--directory", type=click.Path(path_type=Path), help="New run directory.")
@@ -136,6 +175,7 @@ def _selection_counts(selections: dict[str, Any]) -> dict[str, Any]:
 def conduct(
     files: tuple[Path, ...],
     spec: tuple[Path, ...],
+    python_spec: str | None,
     database: Path | None,
     directory: Path | None,
     shared_directory: Path | None,
@@ -150,12 +190,12 @@ def conduct(
     stop_after: str | None,
     jobs: int,
 ) -> None:
-    """Merge YAML files in order and execute their trusted shell commands."""
+    """Load an optional Python definition, merge YAML layers in order and run the workflow."""
     if files and spec:
         raise click.UsageError("Use either positional files or --spec for all layers")
     files = files or spec
-    if not files:
-        raise click.UsageError("Supply a YAML file or --spec")
+    if not files and python_spec is None:
+        raise click.UsageError("Supply a YAML file, --spec or --python FILE:OBJECT")
     logging.getLogger(__name__).info("Resolving %d specification file(s)", len(files))
     filters: SuiteFilters = {}
     if names:
@@ -166,10 +206,15 @@ def conduct(
         filters["keyword_logic"] = keyword_logic
     if filter_logic is not None:
         filters["filter_logic"] = filter_logic
-    workflow, origins = load_spec(*files, suite_filters=filters if filters or list_models else None)
+    workflow, origins = load_spec(
+        *files, python=python_spec, suite_filters=filters if filters or list_models else None
+    )
     selections: dict[str, Any] = {}
+    spaces: dict[str, Any] = {}
     if list_models or dry_run:
-        _definition(workflow, selections)
+        _definition(workflow, selections, spaces)
+        if dry_run:
+            spaces.update(_suite_grids(selections))
         selections = _selection_counts(selections)
     if list_models and not dry_run:
         click.echo(json.dumps({"selections": selections}, indent=2))
@@ -188,7 +233,9 @@ def conduct(
                 {
                     "workflow": next(iter(steps.values())).model_dump(mode="json"),
                     "origins": origins,
-                    **({"selections": selections, "steps": list(steps)} if selections else {}),
+                    **({"selections": selections} if selections else {}),
+                    **({"parameter_spaces": _grid_preview(spaces)} if spaces else {}),
+                    **({"steps": list(steps)} if selections or spaces else {}),
                     "warnings": warnings_for(workflow),
                     "array_candidates": batch.preview_arrays(steps),
                     "slurm": {
