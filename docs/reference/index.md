@@ -65,6 +65,43 @@ assert run.status == "succeeded"
 
 ::: common_workflows.inspect_run
 
+## Diagnose and export
+
+Configure standard Python logging before launching the workflow. Use
+`logging.INFO` for progress or `logging.DEBUG` for the same detail as `-vv`.
+
+```python
+import logging
+from pathlib import Path
+from common_workflows import (
+    DiagnosticReport,
+    conduct,
+    diagnose,
+    export_diagnostics,
+    load_spec,
+)
+
+logging.basicConfig()
+logging.getLogger("common_workflows").setLevel(logging.DEBUG)
+workflow, origins = load_spec(Path("examples/local.yaml"))
+run = conduct(workflow, origins=origins)
+report = diagnose(run.directory, step="demo/total")
+task = report.steps[0]
+print(task.state, task.reason, report.path(task.paths["stderr"]))
+folder = export_diagnostics(run.directory)
+saved = DiagnosticReport.model_validate_json((folder / "report.json").read_text())
+assert saved.run_id == report.run_id
+```
+
+`report.path()` expands paths using roots known to the inspecting process.
+Portable reports omit those roots. Use the relative paths in an imported
+report. For an acknowledged Slurm job, `refresh=True` saves new observations
+on the submission host. See [diagnose](../cli.md#diagnose) for export scope.
+
+::: common_workflows.diagnose
+
+::: common_workflows.export_diagnostics
+
 ## Control a run
 
 Use `resume` for a paused run, `cancel` to request termination and `reconcile` to inspect interrupted work. The latter returns a list of messages and defaults to a preview. To retry a failed step, use `conduct` with `prior` and `start_at`. See [restart and recovery](../guides/recovery.md).

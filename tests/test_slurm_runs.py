@@ -28,39 +28,6 @@ from common_workflows.local import mediate
 from common_workflows.store import Store
 
 
-@pytest.fixture
-def site(tmp_path, monkeypatch):
-    """Place a controlled Slurm client on PATH. Tests choose when to run each element."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for cmd, script in {
-        "sbatch": """
-id=$(cat "$SITE/id")
-echo $((id+1)) > "$SITE/id"
-printf '%s\\n' "$@" > "$SITE/$id.args"
-printf '%s' "${!#}" > "$SITE/$id.script"
-case "${FAULT-}" in
-    reject) echo 'Invalid account' >&2; exit 1 ;;
-    lost) echo 'network error' >&2; exit 1 ;;
-esac
-echo "$id;test"
-""",
-        "squeue": 'cat "$SITE/queue"',
-        "sacct": 'cat "$SITE/history"',
-        "scancel": 'echo "$*" >> "$SITE/cancelled"',
-    }.items():
-        path = bin_dir / cmd
-        path.write_text("#!/bin/bash\nset -eu\n" + script + "\n")
-        path.chmod(0o700)
-    (tmp_path / "queue").touch()
-    (tmp_path / "history").touch()
-    (tmp_path / "id").write_text("91")
-    monkeypatch.setenv("SITE", str(tmp_path))
-    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
-    monkeypatch.delenv("SLURM_ARRAY_TASK_ID", raising=False)
-    return tmp_path
-
-
 def launch(site, job, index=None):
     env = os.environ.copy()
     if index is not None:
@@ -170,7 +137,9 @@ def test_cancellation_stays_pending_until_confirmed(site):
     token = inspect_run(run.directory)["steps"]["cases/case0"]["batch_token"]
     assert (site / "cancelled").read_text().splitlines() == [f"--ctld --name={token} 91"]
     (site / "history").write_text("91_0|CANCELLED by 123\n")
-    reconcile(run.directory, apply=True)
+    expected = "cases/case0: Slurm 91_0 CANCELLED → cancelled"
+    assert expected in reconcile(run.directory)
+    assert expected in reconcile(run.directory, apply=True)
     assert inspect_run(run.directory)["status"] == "cancelling"
     (site / "history").write_text("91_1|CANCELLED\n")
     reconcile(run.directory, apply=True)

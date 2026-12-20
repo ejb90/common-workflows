@@ -1,0 +1,15 @@
+name: Isolated Slurm integration
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  slurm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run disposable Slurm controller, worker and accounting
+        run: bash integration/slurm/run.sh

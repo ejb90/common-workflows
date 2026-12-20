@@ -1,0 +1,6 @@
+digraph task {
+  graph [rankdir=LR, bgcolor="transparent", pad=0.2];
+  node [shape=box, style="rounded,filled", fillcolor="#e4f3f1", color="#287d78", fontname="Helvetica", fontcolor="#173c39"];
+  edge [color="#39736e", fontname="Helvetica", fontsize=10];
+  stage [label="Stage inputs"]; shell [label="Bash commands"]; receipt [label="Record exit"]; verify [label="Verify outputs"]; result [label="Task outcome"]; stage -> shell -> receipt -> verify [label="zero exit"]; receipt -> result [label="failure"]; verify -> result;
+}

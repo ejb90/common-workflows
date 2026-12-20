@@ -1,6 +1,7 @@
 """Foreground Bash launcher, callback processing and interruption recovery."""
 
 import json
+import logging
 import os
 import shlex
 import signal
@@ -9,6 +10,7 @@ import sys
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import Connection
 
@@ -16,12 +18,15 @@ from . import batch, slurm
 from .engine import PENDING, TERMINAL
 from .files import stage, verify
 from .models import BashScheduler, Task
-from .store import Row, Store, record, rows, status, step_row, update
+from .store import Row, Store, now, observe, record, rows, status, step_row, update
+
+log = logging.getLogger(__name__)
 
 
 def wrapper(directory: Path, attempt: str) -> str:
     base = directory / "attempts" / attempt
     result = shlex.quote(str(base / "exit"))
+    callback_log = shlex.quote(str(base / "callback.log"))
     callback = shlex.join(
         [sys.executable, "-m", "common_workflows", "mediate", str(directory), attempt]
     )
@@ -30,7 +35,7 @@ def wrapper(directory: Path, attempt: str) -> str:
 finish() {{
     rc=$?
     trap - EXIT
-    printf '%s\\n' "$rc" > {result}.tmp && mv {result}.tmp {result} && {callback} || echo 'Callback failed, reconcile this attempt' >&2
+    printf '%s\\n' "$rc" > {result}.tmp && mv {result}.tmp {result} && {callback} > {callback_log} 2>&1 || echo 'Callback failed, reconcile this attempt' >&2
     exit "$rc"
 }}
 trap finish EXIT
@@ -38,7 +43,7 @@ bash {shlex.quote(str(base / "payload.sh"))}
 """
 
 
-def _finish(db: Store, c: Connection, a: str, state: str, **fields: object) -> None:
+def _finish(db: Store, c: Connection, a: str, state: str, **fields: Any) -> None:
     if status(c) == "cancelling":
         state = "cancelled"
     update(c, a, state, **fields)
@@ -54,6 +59,7 @@ def mediate(db: Store, attempt: str) -> str:
         a = r[0]
         if getattr(db.steps[a].scheduler, "backend", None) == "slurm":
             raise ValueError("Slurm receipts require scheduler evidence. Use reconcile --apply.")
+    log.debug("Reading local receipt for %s attempt %s", a, attempt)
     code = int((db.directory / "attempts" / attempt / "exit").read_text())
     if code < 0 or code > 255:
         raise ValueError("Invalid Bash exit status")
@@ -64,7 +70,16 @@ def mediate(db: Store, attempt: str) -> str:
                 record(c, a, "conflict", f"Ignored late exit {code}")
             return "ignored"
         state = "verify" if code == 0 else "failed"
-        _finish(db, c, a, state, exit_code=code, detail=f"Bash exited {code}" if code else None)
+        _finish(
+            db,
+            c,
+            a,
+            state,
+            source="receipt",
+            evidence={"receipt": "valid", "exit_code": code},
+            exit_code=code,
+            detail=f"Bash exited {code}" if code else None,
+        )
         return state
 
 
@@ -84,6 +99,7 @@ def _launch(db: Store, row: Row, step: Task) -> None:
                 with db.write() as tx:
                     _finish(db, tx, a, "cancelled")
                 return
+        log.debug("Launching Bash for %s attempt %s", a, attempt)
         proc = subprocess.Popen(
             ["bash", str(script)],
             cwd=db.workspace / step.path,
@@ -116,22 +132,57 @@ def _launch(db: Store, row: Row, step: Task) -> None:
                                 c,
                                 a,
                                 "failed",
+                                source="launcher",
+                                evidence={
+                                    "wrapper_returncode": proc.returncode,
+                                    "elapsed_seconds": time.monotonic() - start,
+                                    "reason": "wallclock_exceeded" if timeout else "cancelled",
+                                },
                                 exit_code=proc.returncode,
                                 detail="wallclock exceeded" if timeout else "cancelled",
                             )
                     return
+    log.info("%s  wrapper returned %s after %.3fs", a, proc.returncode, time.monotonic() - start)
+    with db.write() as c:
+        if db.diagnostics:
+            record(
+                c,
+                a,
+                "wrapper",
+                source="launcher",
+                evidence={
+                    "wrapper_returncode": proc.returncode,
+                    "elapsed_seconds": time.monotonic() - start,
+                },
+            )
     # Also handles callback failures. Never infer success from a missing receipt.
-    if (base / "exit").exists():
+    _, receipt = batch.read_receipt(db.directory, attempt)
+    if receipt == "valid":
         mediate(db, attempt)
     else:
         with db.write() as c:
-            record(c, a, "unresolved", f"wrapper exited {proc.returncode} without a receipt")
+            if step_row(c, a)["state"] in {"running", "submitting"}:
+                record(
+                    c,
+                    a,
+                    "unresolved",
+                    f"wrapper returned {proc.returncode}, receipt {receipt}",
+                    source="launcher",
+                    evidence={"receipt": receipt},
+                )
 
 
 def _perform(db: Store, row: Row) -> None:
     a = row["address"]
     step = db.steps[a]
     phase = PENDING[row["state"]]
+    checks: list[Row] = []
+    start = time.monotonic()
+
+    def facts() -> Row:
+        return {"files": checks, "phase_seconds": time.monotonic() - start}
+
+    log.debug("%s  %s attempt %s", a, phase, row["attempt"])
     try:
         if phase == "submitting":
             assert isinstance(step, Task)
@@ -142,7 +193,7 @@ def _perform(db: Store, row: Row) -> None:
                 for item in step.inputs:
                     if item.producer and step_row(c, item.producer)["state"] != "succeeded":
                         raise ValueError(f"Producer {item.producer} did not succeed")
-            evidence = stage(a, db.steps, db.workspace)
+            evidence = stage(a, db.steps, db.workspace, checks)
             with db.write() as c:
                 if step_row(c, a)["state"] != phase:
                     return
@@ -151,18 +202,50 @@ def _perform(db: Store, row: Row) -> None:
                     c,
                     a,
                     "active" if step.children else "executable",
+                    source="staging",
+                    evidence=facts(),
                     inputs=json.dumps(evidence),
                     started_ns=time.time_ns(),
                 )
         else:
-            outputs = verify(step, db.workspace, row["started_ns"])
+            outputs = verify(step, db.workspace, row["started_ns"], checks)
             with db.write() as c:
                 if step_row(c, a)["state"] == phase:
-                    _finish(db, c, a, "succeeded", outputs=json.dumps(outputs))
+                    _finish(
+                        db,
+                        c,
+                        a,
+                        "succeeded",
+                        source="verification",
+                        evidence=facts(),
+                        outputs=json.dumps(outputs),
+                    )
     except (ValueError, OSError) as exc:
         with db.write() as c:
             if step_row(c, a)["state"] == phase:
-                _finish(db, c, a, "failed", detail=str(exc))
+                source = {
+                    "checking": "verification",
+                    "staging": "staging",
+                    "submitting": "launcher",
+                }[phase]
+                reason = checks[-1].get("reason") if checks else None
+                if isinstance(exc, FileNotFoundError) and checks:
+                    reason = "missing_output" if phase == "checking" else "missing_input"
+                if checks and checks[-1]["status"] == "failed":
+                    checks[-1]["reason"] = reason or source + "_failed"
+                _finish(
+                    db,
+                    c,
+                    a,
+                    "failed",
+                    source=source,
+                    evidence={
+                        **facts(),
+                        "reason": reason or source + "_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                    detail=str(exc),
+                )
             else:
                 record(c, a, "unresolved", str(exc))
 
@@ -189,6 +272,7 @@ def reconcile(
     directory: Path, *, apply: bool = False, jobs: int = 4, fail_attempt: str | None = None
 ) -> list[str]:
     db = Store(directory)
+    log.info("Reconciliation %s", "apply" if apply else "preview")
     db.check_mount()
     if apply and db.shared:
         slurm.preflight()
@@ -206,12 +290,18 @@ def reconcile(
             continue
         if state in TERMINAL | {"waiting", "active"}:
             continue
+        receipt = None
+        if state in {"submitting", "running"}:
+            _, receipt = batch.read_receipt(db.directory, attempt)
+            if receipt != "valid" and apply and db.diagnostics:
+                with db.write() as c:
+                    if step_row(c, a)["state"] == state:
+                        observe(
+                            c, r, "receipt", {"availability": receipt, "receipt": receipt}, now()
+                        )
         if state in PENDING:
             report.append(f"{a}: pending {state}")
-        elif (
-            state in {"submitting", "running"}
-            and (db.directory / "attempts" / attempt / "exit").exists()
-        ):
+        elif receipt == "valid":
             report.append(f"{a}: replay receipt")
             if apply:
                 mediate(db, attempt)
@@ -225,10 +315,18 @@ def reconcile(
         elif attempt == fail_attempt:
             with db.write() as c:
                 if step_row(c, a)["state"] == state:
-                    _finish(db, c, a, "failed", detail="Operator confirmed interrupted attempt")
+                    _finish(
+                        db,
+                        c,
+                        a,
+                        "failed",
+                        source="operator",
+                        detail="Operator confirmed interrupted attempt",
+                    )
                     report.append(f"{a}: confirmed failure")
         else:
-            report.append(f"{a}: unresolved {state} {attempt}, check before marking failed")
+            why = f", receipt {receipt}" if receipt else ""
+            report.append(f"{a}: unresolved {state} {attempt}{why}, check before marking failed")
     if apply:
         drain(db, jobs)
     return report

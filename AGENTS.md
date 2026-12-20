@@ -1,6 +1,6 @@
 # Working on common-workflows
 
-This repository implements a Python 3.12–3.14 workflow runner. Read `PLAN.md` for design intent, `TODO.md` for outstanding work and `README.md` for current usage. Gate 5 is a Slurm pilot. PostgreSQL and Gate 4 dynamic expansion are deferred. Update the checklist as implementation and verification progress. Keep simulated and real-cluster results separate.
+This repository implements a Python 3.12–3.14 workflow runner. Read `PLAN.md` for design intent and the delivery checklist, and `README.md` for current usage. Gate 5 is a Slurm pilot. PostgreSQL and Gate 4 dynamic expansion are deferred. Update the checklist as implementation and verification progress. Keep simulated and real-cluster results separate.
 
 ## Set up and verify
 

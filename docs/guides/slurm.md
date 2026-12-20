@@ -2,8 +2,14 @@
 
 Submit independent tasks as a Slurm array, then combine their results in a separate job. The submission host stores the workflow state in SQLite. Compute nodes run Bash and publish files. You advance the workflow by running `reconcile --apply` on the submission host.
 
+![Local and Slurm execution return evidence to mediation](../diagrams/scheduler.svg)
+
 !!! warning "Pilot status"
-    The adapter has not been verified on a live cluster. Preview the example offline first. Before submitting, confirm the site's allocation rules, accounting access and shared paths with a small test partition. Only run trusted commands.
+    The adapter has passed isolated single-node Slurm tests. Validation on an authorised site partition remains open. Preview the example offline first. Before submitting, confirm the site's allocation rules, accounting access and shared paths with a small test partition. Only run trusted commands.
+
+## Test locally with Docker
+
+From the checkout root, run `bash integration/slurm/run.sh` to build a disposable Slurm installation and exercise submission, arrays, accounting, cancellation and timeout. This launches real jobs inside the test container. The controller and worker share one filesystem. For an interactive shell and repeated tests against the same controller, follow [Keep Slurm running while editing](development.md#keep-slurm-running-while-editing). See `integration/slurm/README.md` for limitations.
 
 ## Preview a three-element array
 
@@ -141,6 +147,34 @@ uv run common-workflows viz local-run --table
 Repeat the apply step after the samples finish to verify their files and submit `total`. Repeat it after the reduction finishes to verify the final result. Once the run succeeds, read `/shared/project/study-001/work/study/total/total.txt`.
 
 A successful element requires a Slurm `COMPLETED` observation, an exit receipt containing zero and passing output checks. A failed scheduler state such as `TIMEOUT` fails the element. If accounting is delayed, a job that has left the queue can still be unresolved. Wait and reconcile again.
+
+## Inspect Slurm evidence
+
+```sh
+uv run common-workflows diagnose local-run
+uv run common-workflows diagnose local-run --refresh
+uv run common-workflows diagnose local-run --step study/samples/first --refresh -vv
+```
+
+The first command works offline. Applied reconciliation saves queue state,
+pending reason and nodes when available. An explicit refresh saves additional
+accounting evidence for acknowledged jobs, including settled ones. It does
+not advance the workflow, verify files, submit jobs or cancel them.
+
+Run a refresh on the submission host. It batches `sacct` queries and keeps
+the allocation separate from its batch, external and numbered job steps.
+Selecting a task also requests `scontrol` details and, for an active attempt,
+a live `sstat` sample when the controller confirms its identity. An array
+element can have a different raw job ID. A missing record, identity conflict
+or unsupported client can leave a source unavailable. Check the observation
+time and last successful query in JSON. Refresh again if step data arrives late.
+
+Compare requested and effective wallclock seconds with the allocation limit
+in minutes. Elapsed seconds, allocated CPU seconds and measured CPU use have
+different meanings. MaxRSS is a task maximum. Avoid adding step maxima or
+combining step usage with allocation totals. Missing measurements are unknown.
+The batch exit, derived exit, signal and attempt receipt can disagree. Only
+reconciliation applies the success rules above.
 
 ## Cancel or investigate
 

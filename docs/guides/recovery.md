@@ -1,5 +1,7 @@
 # Pause, restart and recover a run
 
+![A fork validates prerequisites before creating a new run](../diagrams/restart.svg)
+
 Start with `uv run common-workflows viz DIRECTORY --table`. Check the run status, the last step that started and any failure detail. Choose the action that fits the state of the run.
 
 | Situation | Action | Where work continues |

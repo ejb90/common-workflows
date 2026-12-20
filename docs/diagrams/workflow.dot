@@ -1,0 +1,6 @@
+digraph workflow {
+  graph [rankdir=LR, bgcolor="transparent", pad=0.2];
+  node [shape=box, style="rounded,filled", fillcolor="#e4f3f1", color="#287d78", fontname="Helvetica", fontcolor="#173c39"];
+  edge [color="#39736e", fontname="Helvetica", fontsize=10];
+  study [label="study · serial"]; cases [label="cases · parallel"]; coarse [label="coarse · serial"]; fine [label="fine · serial"]; cm [label="mesh"]; cs [label="solve"]; fm [label="mesh"]; fs [label="solve"]; report [label="report"]; study -> cases; study -> report [label="then"]; cases -> coarse; cases -> fine; coarse -> cm -> cs; fine -> fm -> fs; cases -> report [style=dashed,label="join"];
+}

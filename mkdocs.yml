@@ -45,7 +45,16 @@ extra_css:
 nav:
   - Home: index.md
   - Quickstart: quickstart.md
-  - Concepts: concepts.md
+  - Concepts:
+      - concepts.md
+      - Workflows: concepts/workflows.md
+      - Tasks: concepts/tasks.md
+      - Inputs: concepts/inputs.md
+      - Outputs: concepts/outputs.md
+      - Database access: concepts/database.md
+      - Mediation and policies: concepts/mediation.md
+      - Schedulers: concepts/schedulers.md
+      - Runs and restarts: concepts/restarts.md
   - Command line: cli.md
   - Examples:
       - examples/cookbook.md

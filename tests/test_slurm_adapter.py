@@ -141,7 +141,9 @@ def test_inspect_arrays_filters_steps_and_prefers_live_controller(client: MagicM
         "75": "COMPLETED",
     }
     queue, accounting = [call.args[0] for call in client.call_args_list]
-    assert queue[0] == "squeue" and {"--array", "--states=all", "--format=%i|%T"} <= set(queue)
+    assert queue[0] == "squeue" and {"--array", "--states=all", "--format=%i|%T|%r|%N"} <= set(
+        queue
+    )
     assert accounting[0] == "sacct"
     assert {"--allocations", "--array", "--parsable2", "--jobs=74_1,74_2,75,76"} <= set(accounting)
 
