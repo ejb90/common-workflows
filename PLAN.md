@@ -9,10 +9,10 @@ checklists, design context and dated verification evidence.
 
 Gates 1–3 are complete. Static suites, parameter grids, file contracts,
 diagnostics, visualization controls, [verified local results](history/simulation-results.md),
-[checkpoint retries](history/retries.md) and [step archives](history/archives.md)
-are implemented. Gate 5 has passed
-simulated and isolated single-node Slurm testing. Real-site acceptance remains
-open. Gate 4 and PostgreSQL are deferred.
+[checkpoint retries](history/retries.md) and [scheduled archive tasks and exports
+by result ID](history/archives.md) are implemented.
+Gate 5 has passed simulated and isolated single-node Slurm testing.
+Real-site acceptance remains open. Gate 4 and PostgreSQL are deferred.
 
 ## Ranked next work
 
@@ -45,9 +45,6 @@ open. Gate 4 and PostgreSQL are deferred.
 
 #### Archiving
 
-- [ ] Support archiving artifacts directly by result ID after the producing
-  run directory is gone. Verify provenance and checksums against the stored
-  result and preserve the source.
 - [ ] Register verified archives as additional result locations. Test reuse and
   forks after relocation without modifying historical runs.
 - [ ] Agree ingestion metadata and directory layout with `common-qa`, then
@@ -76,6 +73,8 @@ Keep real-cluster verification separate.
 - [ ] On an authorised test partition, verify mounts, permissions, environment,
   resource limits, accounting and element mapping. Exercise cancellation,
   timeout, lost receipts and delayed accounting with bounded jobs.
+  Run an archive on a transfer partition alongside a compute task. Confirm
+  the worker environment, shared paths, permissions and transfer wallclock.
 - [ ] Measure submission and reconciliation costs at representative scale
   before choosing production defaults.
 

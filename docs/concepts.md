@@ -12,6 +12,10 @@ local SQLite database.
 | [Tasks](concepts/tasks.md) | Commands, working directories and attempts |
 | [Inputs](concepts/inputs.md) | Staging external files and results from earlier steps |
 | [Outputs](concepts/outputs.md) | Completion checks and artifact evidence |
+| [Archives](concepts/archives.md) | Keep verified outputs with checksums and provenance |
+| [Parameterisation](concepts/parameterisation.md) | Expand a task into a list of choices |
+| [Parameter spaces](concepts/parameter-spaces.md) | Run one task or workflow across a static grid |
+| [Model suites](concepts/suites.md) | Apply one workflow across selected model directories |
 | [Database access](concepts/database.md) | Where SQLite lives and how processes access it |
 | [Mediation and policies](concepts/mediation.md) | How completion releases the next work |
 | [Schedulers](concepts/schedulers.md) | Local execution, Slurm jobs and arrays |

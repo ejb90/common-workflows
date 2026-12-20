@@ -1,0 +1,67 @@
+# Archives
+
+An `Archive` is a named copy of verified outputs. Attach one archive or a
+list of archives to a task or workflow. A profile can select particular
+declared outputs, or include all of them.
+
+```python
+from pathlib import Path
+
+from common_workflows import Archive, Output, Task
+
+backup = Archive(name="backup", destination=Path("archives"))
+summary = Archive(
+    name="summary",
+    destination=Path("archives"),
+    outputs=[Path("answer")],
+)
+task = Task(
+    name="solve",
+    commands=["solve"],
+    outputs=[Output(path="answer"), Output(path="solver.log")],
+    archive=[summary, backup],
+)
+```
+
+The runner writes each archive under
+`<destination>/<run_id>/<step_address>/<attempt>/<name>/`. It includes a
+versioned `manifest.json` with the run, step and attempt identity and SHA-256
+checksums. Files retain paths relative to the step workspace.
+
+Publication happens on the submission host during verification, after output
+checks and before the step succeeds. If publication fails, the step fails
+and the workflow applies its configured failure policies. The command exit
+code remains in the run history. The runner uses
+a temporary directory, verifies the copied files and publishes the completed
+archive by rename. A matching existing archive can be reused during
+reconciliation. Conflicting contents are left in place and reported.
+
+YAML defines reusable profiles in a top-level `archives` mapping and names
+them on a step with `archive: backup` or `archive: [summary, backup]`.
+
+See the [archive guide](../guides/files.md#archive-outputs) for details and
+[the Python and YAML example](../examples/cookbook/runs/archive.md).
+
+## Schedule an archive step
+
+A task with `archive_from` copies verified outputs from an earlier step of the
+same run. It takes its own scheduler slot, can run alongside other tasks
+within a parallel group, and can be retried independently. The archive uses
+the producer's address and successful attempt in its path. Diagnostics show
+the archive under the task that copied it.
+
+See the [scheduled archive example](../examples/cookbook/runs/archive-step.md).
+
+## Archive a stored result
+
+A published [simulation result](restarts.md#simulation-results) can be archived
+by ID from its local result store, even after the producing run directory is
+gone. Select artifacts by their published names, such as `checkpoint`, and the
+archive retains their stored relative paths, such as `restart.dump`.
+
+The archive lives at `<destination>/<result_id>/<name>/`, with the artifact
+copies under `files/`. The `manifest.json` records the result ID, producing
+run, step and attempt, and the selected artifact names, paths and checksums.
+The result store remains the source for restart and fork operations.
+
+See the [stored result example](../examples/cookbook/runs/archive.md#archive-by-result-id).

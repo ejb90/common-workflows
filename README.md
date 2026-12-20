@@ -29,7 +29,10 @@ in the tree or table. To preview Slurm array candidates offline, use
 
 Use a new directory for each run. Review commands before running them, since they execute with your permissions.
 
-To [archive verified outputs](docs/examples/cookbook/runs/archive.md), choose a destination and list the files to keep or include all declared outputs.
+For long transfers, [schedule an archive task](docs/examples/cookbook/runs/archive-step.md)
+with its own wallclock and run it alongside analysis. You can also
+[archive outputs during verification](docs/examples/cookbook/runs/archive.md)
+or [export stored artifacts by result ID](docs/cli.md#archive-result).
 
 To [retry a failed solver](docs/examples/cookbook/runs/retry.md), configure
 a retry limit and select the checkpoint files the next attempt needs.

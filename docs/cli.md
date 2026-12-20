@@ -127,6 +127,29 @@ logic option. A selection must match at least one model per suite.
 step addresses in `steps`. Both previews read model definitions without
 creating a run, writing a database or contacting Slurm.
 
+## archive-result
+
+Archive artifacts by result ID from a local result store. The producing run
+directory can be absent. The command verifies and copies the artifacts in the
+calling process and prints the archive directory.
+
+```sh
+common-workflows archive-result RESULT_ID \
+  --result-store .common-workflows/results --destination archives \
+  --artifact checkpoint --name checkpoint-only
+```
+
+| Option | Purpose |
+| --- | --- |
+| `--result-store PATH` | Required path to the local store that published the result. |
+| `--destination PATH` | Required archive root. Archives live at `PATH/<result_id>/<name>/`. |
+| `--artifact NAME` | Select a published artifact by name. Repeat to select several, or omit to include all published artifacts. |
+| `--name NAME` | Archive name. Defaults to `default`. |
+
+Repeating a command verifies and reuses a matching archive. A conflict or
+checksum mismatch returns a nonzero exit code. See the
+[example using the bundled workflow](examples/cookbook/runs/archive.md#archive-by-result-id).
+
 ## Live progress and debugging
 
 Add `-v` for timestamped progress and committed transitions. Use `-vv` for

@@ -98,3 +98,5 @@ uses only `restart.result` can read the store independently.
 This release uses a local filesystem. The versioned manifest stores relative
 paths and IDs separately from the store location. Shared filesystem and remote
 storage backends, compression and archive retention are future work.
+
+Attach [archives](archives.md) to steps when verified outputs need a separate durable copy.

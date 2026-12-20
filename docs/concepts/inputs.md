@@ -27,5 +27,6 @@ Links can be written through by a command. Treat them as read only and use
 copies for programs that modify their inputs. The runner records content
 hashes and rejects links and special files inside input trees.
 
-See the [file guide](../guides/files.md) for glob rules, destination conflicts
+See the [file contract example](../examples/cookbook/file-contracts.md) for input option
+combinations and the [file guide](../guides/files.md) for glob rules, destination conflicts
 and examples of setting copy permissions and ownership.

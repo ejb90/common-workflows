@@ -6,7 +6,7 @@ Import these names from `common_workflows`. The examples use [pathlib.Path](http
 
 | Model | Required fields | Common options |
 | --- | --- | --- |
-| `Task` | `name`, non-empty `commands` | `key`, `path`, `inputs`, `outputs`, `scheduler`, `result`, `restart`, `checkpoints`, `retry`, `archive` |
+| `Task` | `name` and either non-empty `commands` or `archive_from` with `archive` | `key`, `path`, `inputs`, `outputs`, `scheduler`, `result`, `restart`, `checkpoints`, `retry`, `archive` |
 | `Workflow` | `name`, non-empty `tasks` | Shared step fields plus `mode`, `failure`, `success`, `max_parallel` and root-only `database` and `result_store` |
 | [`Parametrisation`](#expand-a-task-with-parameters) | `values` | `bindings` for task fields |
 | [`ParameterSpace`](#run-a-parameter-grid) | `name`, `template`, `axes` | Workflow settings including `max_parallel` |
@@ -446,3 +446,43 @@ Use `resume` for a paused run, `cancel` to request termination and `reconcile` t
 ::: common_workflows.cancel
 
 ::: common_workflows.reconcile
+
+## Schedule an archive task
+
+Set `archive_from` to the full workflow address of a producer that is
+guaranteed to finish before the archive task. Set `archive` to one or more
+profiles selecting the producer's declared outputs. Omit `commands`, `inputs`,
+`outputs`, `checkpoints`, `result` and `restart`. You can set `scheduler`,
+a timeout and a retry policy. Retry policies for archive tasks cannot override
+commands or inputs.
+
+See the [scheduled archive example](../examples/cookbook/runs/archive-step.md).
+
+## Archive a stored result
+
+`archive_result(result_id, *, result_store, destination, artifacts=None, name="default")`
+returns the archive directory as a `Path`. Supply the local result store and
+archive root as paths. `artifacts` selects published artifact names. Omit it
+to copy all published artifacts. The producing run directory is optional.
+
+```python
+from pathlib import Path
+
+from common_workflows import archive_result, conduct, load_spec
+
+workflow, _ = load_spec(Path("examples/results.yaml"))
+run = conduct(workflow)
+archive = archive_result(
+    run.results["study/solve"],
+    result_store=Path(".common-workflows/results"),
+    destination=Path("archives"),
+    artifacts=["checkpoint"],
+    name="checkpoint-only",
+)
+```
+
+The function verifies the stored artifact checksums and writes
+`<destination>/<result_id>/<name>/manifest.json` and the selected artifacts
+under `files/`. A repeat verifies and reuses a matching archive. Conflicting
+or altered contents raise an error. See the
+[stored result example](../examples/cookbook/runs/archive.md#archive-by-result-id).

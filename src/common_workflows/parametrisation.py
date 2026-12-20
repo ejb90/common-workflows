@@ -91,7 +91,8 @@ class Parametrisation(_Spec):
             bindings = {target: values[field] for target, field in axis.bindings.items()}
             fields = _bind_fields(task, bindings)
             _place_case(fields, key)
-            fields["commands"] = [*_exports(_choice_environment(name, choice)), *task.commands]
+            if task.archive_from is None:
+                fields["commands"] = [*_exports(_choice_environment(name, choice)), *task.commands]
             tasks.append(Task.model_validate(fields))
         return tasks
 

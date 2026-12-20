@@ -24,4 +24,8 @@ with bounded memory, including matches across chunk boundaries. Full hashing
 still costs a complete read.
 
 An output check can fail even when the command exits zero. Inspect both
-the exit code and the verification detail. See [output checks](../examples/cookbook/checks.md).
+the exit code and the verification detail. The [file contract example](../examples/cookbook/file-contracts.md)
+combines size, text and timestamp checks. The [failure example](../examples/cookbook/checks.md)
+shows how to diagnose a missing completion marker.
+
+See [archives](archives.md) for publishing verified outputs.

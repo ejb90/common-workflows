@@ -404,6 +404,15 @@ class Archive(_Spec):
         return self
 
 
+def _archive_outputs(archives: list[Archive], outputs: list[Output]) -> None:
+    declared = {output.path for output in outputs}
+    if not declared:
+        raise ValueError("archive requires declared outputs")
+    for profile in archives:
+        if missing := set(profile.outputs or []) - declared:
+            raise ValueError(f"archive {profile.name} requires declared outputs: {missing}")
+
+
 class Step(_Spec, ABC):
     name: str = Field(min_length=1)
     key: Key | None = None
@@ -441,14 +450,10 @@ class Step(_Spec, ABC):
         if self.key is None:
             _key(self.name)
         if self.archives:
-            declared = {output.path for output in self.outputs}
-            if not declared:
-                raise ValueError("archive requires declared outputs")
             if len({profile.name for profile in self.archives}) != len(self.archives):
                 raise ValueError("duplicate archive name")
-            for profile in self.archives:
-                if missing := set(profile.outputs or []) - declared:
-                    raise ValueError(f"archive {profile.name} requires declared outputs: {missing}")
+            if not isinstance(self, Task) or self.archive_from is None:
+                _archive_outputs(self.archives, self.outputs)
         destinations = [item.destination for item in self.inputs if not item.glob]
         _disjoint(destinations + [output.path for output in self.outputs])
         return self
@@ -558,13 +563,36 @@ class Retry(_Spec):
 class Task(Step):
     checkpoints: dict[Key, Output] = Field(default_factory=dict)
     retry: Retry | None = None
-    commands: list[str] = Field(min_length=1)
+    commands: list[str] = Field(default_factory=list)
+    archive_from: str | None = None
     timeout: PayloadTimeout | None = None
     result: Result | None = None
     restart: Restart | None = None
 
     @model_validator(mode="after")
     def _publication(self) -> Self:
+        if self.archive_from is None:
+            if not self.commands:
+                raise ValueError("task requires commands or archive_from")
+        else:
+            for component in self.archive_from.split("/"):
+                _key(component)
+            if not self.archives:
+                raise ValueError("archive_from requires an archive profile")
+            if any(
+                (
+                    self.commands,
+                    self.inputs,
+                    self.outputs,
+                    self.checkpoints,
+                    self.result,
+                    self.restart,
+                )
+            ):
+                raise ValueError(
+                    "archive_from cannot be combined with commands, inputs, outputs, checkpoints, "
+                    "result or restart"
+                )
         if self.checkpoints:
             writes = {out.path for out in [*self.outputs, *self.checkpoints.values()]}
             _disjoint([item.destination for item in self.inputs if not item.glob] + list(writes))
@@ -582,7 +610,7 @@ class Task(Step):
             fields.pop("archive", None)
         if not self.checkpoints:
             fields.pop("checkpoints", None)
-        for key in ("timeout", "result", "restart", "retry"):
+        for key in ("archive_from", "timeout", "result", "restart", "retry"):
             if fields.get(key) is None:
                 fields.pop(key, None)
         return fields
@@ -601,6 +629,8 @@ class Task(Step):
 
 def retry_task(step: Task, policy: Retry) -> Task:
     """Apply retry overrides to a resolved task. Checkpoint files are staged separately."""
+    if step.archive_from is not None and (policy.commands is not None or policy.inputs is not None):
+        raise ValueError("archive_from cannot have retry command or input overrides")
     scheduler = policy.scheduler or step.scheduler
     if scheduler and scheduler.backend != (step.scheduler or BashScheduler()).backend:
         raise ValueError("retry scheduler cannot change backend")
@@ -701,34 +731,44 @@ class Workflow(Step):
 
 def _check_dependencies(steps: dict[str, Task | Workflow], *, scope: str | None = None) -> None:
     order = {address: i for i, address in enumerate(steps)}
+
+    def producer(source: str, target: str) -> Task | Workflow | None:
+        # An unplaced suite may consume outputs from an enclosing serial group.
+        # Full resolution checks every producer once the parent is known.
+        if scope is not None and not source.startswith(scope + "/"):
+            return None
+        if source not in steps:
+            raise ValueError(f"{target}: unknown producer {source!r}")
+        common = Path(source)
+        while not Path(target).is_relative_to(common):
+            common = common.parent
+        if (
+            order[source] >= order[target]
+            or str(common) == source
+            or not isinstance(group := steps[str(common)], Workflow)
+            or group.mode != "serial"
+        ):
+            raise ValueError(f"{target}: producer {source!r} is not guaranteed to finish first")
+        return steps[source]
+
     for target, step in steps.items():
         inputs = list(step.inputs)
-        if isinstance(step, Task) and step.retry and step.retry.inputs:
-            inputs.extend(item for item in step.retry.inputs if isinstance(item, Input))
+        if isinstance(step, Task):
+            if step.retry and step.retry.inputs:
+                inputs.extend(item for item in step.retry.inputs if isinstance(item, Input))
+            if step.archive_from is not None and (origin := producer(step.archive_from, target)):
+                try:
+                    _archive_outputs(step.archives, origin.outputs)
+                except ValueError as exc:
+                    raise ValueError(f"{target}: producer {step.archive_from!r}: {exc}") from exc
         for item in inputs:
             source = item.producer
-            if source is None:
+            if source is None or (origin := producer(source, target)) is None:
                 continue
-            # An unplaced suite may consume outputs from an enclosing serial group.
-            # Full resolution checks every producer once the parent is known.
-            if scope is not None and not source.startswith(scope + "/"):
-                continue
-            if source not in steps:
-                raise ValueError(f"{target}: unknown producer {source!r}")
-            common = Path(source)
-            while not Path(target).is_relative_to(common):
-                common = common.parent
-            if (
-                order[source] >= order[target]
-                or str(common) == source
-                or not isinstance(group := steps[str(common)], Workflow)
-                or group.mode != "serial"
-            ):
-                raise ValueError(f"{target}: producer {source!r} is not guaranteed to finish first")
             if not any(
                 item.source == out.path
                 or (out.kind == "directory" and item.source.is_relative_to(out.path))
-                for out in steps[source].outputs
+                for out in origin.outputs
             ):
                 raise ValueError(f"{target}: {source} does not declare output {item.source}")
 

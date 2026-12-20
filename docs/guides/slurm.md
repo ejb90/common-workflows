@@ -157,6 +157,20 @@ gets its own mapping. This is separate from requeuing a job in Slurm.
 Continue to reconcile on the submission host. Unknown submissions must be
 resolved before retrying.
 
+### Run an archive step on Slurm
+
+Give an [archive task](../examples/cookbook/runs/archive-step.md) a Slurm
+scheduler profile to run the copy on a compute node. Install
+`common_workflows` in the environment used by `python3` on the compute node,
+or set `CW_ARCHIVE_PYTHON` in the job environment to the path of a Python
+interpreter with that installation. Use the same paths for the producer
+workspace and archive destination on the submission host and compute nodes.
+The job needs read access to the producer's verified files and write access
+to the archive destination.
+
+Archives attached directly with `archive` publish on the submission host
+during output verification.
+
 ## Inspect Slurm evidence
 
 ```sh

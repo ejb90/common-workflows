@@ -17,3 +17,19 @@ parent can share an array with a frozen index map.
 
 The [Slurm pilot guide](../guides/slurm.md) covers the directory layout,
 resource settings and reconciliation. Live cluster acceptance remains open.
+
+## Arrays
+
+The scheduler profile can enable arrays with `array=True`, set a maximum
+array size and limit concurrent elements. The runner groups only eligible
+siblings under one parallel parent when their resolved profiles match.
+Grouping reduces scheduler submissions. It does not change the task tree.
+
+Before submission, the runner writes an index map from each array index to
+one task attempt. That map stays fixed through completion and retry. A
+successful task still requires terminal scheduler evidence, its own zero exit
+receipt and passing output checks.
+
+The [array example](../examples/cookbook/slurm/arrays.md) resolves a workflow
+and shows an offline YAML and Python preview. The [pilot guide](../guides/slurm.md)
+covers submissions and reconciliation.

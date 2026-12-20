@@ -1,6 +1,6 @@
 """Compose and run Bash and Slurm workflows."""
 
-from .api import Run, cancel, conduct, inspect_run, resume, retry
+from .api import Run, archive_result, cancel, conduct, inspect_run, resume, retry
 from .diagnostics import DiagnosticReport, StepDiagnostic, diagnose, export_diagnostics
 from .discovery import Model
 from .history import attempts
@@ -58,6 +58,7 @@ __all__ = [
     "Suite",
     "Task",
     "Workflow",
+    "archive_result",
     "attempts",
     "cancel",
     "conduct",

@@ -19,3 +19,5 @@ a failed task if a required output is missing.
 The nearest scheduler profile supplies execution settings. A wallclock
 on a profile limits each task using it. See [schedulers](schedulers.md) and
 [reusable tasks and timeouts](../examples/cookbook/reuse.md).
+
+Tasks can attach one or more [archive profiles](archives.md) to preserve verified outputs.

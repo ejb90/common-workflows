@@ -140,7 +140,8 @@ class ParameterSpace(Workflow):
             if key is not None:
                 _place_case(fields, key)
             if isinstance(step, Task):
-                fields["commands"] = [*exports, *step.commands]
+                if step.archive_from is None:
+                    fields["commands"] = [*exports, *step.commands]
                 return Task.model_validate(fields)
             fields["tasks"] = [
                 expand(child, f"{address}/{child.address_key}", values, exports)

@@ -119,7 +119,7 @@ def _launch(db: Store, row: Row, step: Task) -> None:
     a, attempt = row["address"], row["attempt"]
     base = db.directory / "attempts" / attempt
     base.mkdir(parents=True)
-    (base / "payload.sh").write_text(batch.render(step))
+    (base / "payload.sh").write_text(batch.payload(db, step))
     script = base / "run.sh"
     script.write_text(wrapper(db.directory, attempt, timed=step.timeout is not None))
     assert step.path and step.scheduler
@@ -249,6 +249,8 @@ def _perform(db: Store, row: Row) -> None:
             _launch(db, row, step)
             return
         if phase == "staging":
+            if isinstance(step, Task) and step.archive_from:
+                batch.archive_request(db, step)
             with db.read() as c:
                 for item in step.inputs:
                     if item.producer and step_row(c, item.producer)["state"] != "succeeded":
@@ -290,7 +292,19 @@ def _perform(db: Store, row: Row) -> None:
         else:
             outputs = verify(step, db.workspace, row["started_ns"], checks)
             captured = retries.capture(db, row, step) if isinstance(step, Task) else {}
-            if step.archives or (isinstance(step, Task) and step.result):
+            if isinstance(step, Task) and step.archive_from:
+                result_phase = "archive"
+                request = batch.archive_request(db, step)
+                for profile in request.profiles:
+                    location = archiving.verified_location(
+                        profile,
+                        request.outputs,
+                        run_id=request.run_id,
+                        address=request.address,
+                        attempt=request.attempt,
+                    )
+                    extra.setdefault("archives", {})[profile.name] = str(location)
+            elif step.archives or (isinstance(step, Task) and step.result):
                 with db.read() as c:
                     current = step_row(c, a)
                     if current["state"] != phase or current["attempt"] != row["attempt"]:

@@ -27,7 +27,7 @@ def _index(root: Workflow) -> dict[str, Task | Workflow]:
 def _bind(
     step: Task | Workflow, source: str, target: str, name: str | None = None, depth: int = 0
 ) -> None:
-    """Rebase internal inputs on an independent copy of a template."""
+    """Rebase producer addresses on an independent copy of a template."""
 
     def rebase(item: Input) -> Input:
         if item.producer and item.producer.startswith(source + "/"):
@@ -39,7 +39,10 @@ def _bind(
         step.retry.inputs[:] = [
             rebase(item) if isinstance(item, Input) else item for item in step.retry.inputs
         ]
-    if isinstance(step, Task) and name is not None:
+    if isinstance(step, Task) and step.archive_from and step.archive_from.startswith(source + "/"):
+        # As with rebased inputs, this is a private copy of the template.
+        object.__setattr__(step, "archive_from", target + step.archive_from[len(source) :])
+    if isinstance(step, Task) and step.archive_from is None and name is not None:
         # Trim one directory component per level from the task's absolute Bash PWD.
         exports = [
             f"export CW_MODEL_NAME={shlex.quote(name)}",

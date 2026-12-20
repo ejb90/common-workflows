@@ -82,6 +82,32 @@ def report(run: api.Run) -> None:
         )
 
 
+@main.command()
+@verbose
+@click.argument("result_id")
+@click.option("--result-store", required=True, type=click.Path(path_type=Path, file_okay=False))
+@click.option("--destination", required=True, type=click.Path(path_type=Path, file_okay=False))
+@click.option("--artifact", "artifacts", multiple=True, help="Select a named artifact. Repeatable.")
+@click.option("--name", default="default", show_default=True, help="Archive profile name.")
+def archive_result(
+    result_id: str,
+    result_store: Path,
+    destination: Path,
+    artifacts: tuple[str, ...],
+    name: str,
+) -> None:
+    """Archive verified artifacts directly from a stored simulation result."""
+    click.echo(
+        api.archive_result(
+            result_id,
+            result_store=result_store,
+            destination=destination,
+            artifacts=artifacts or None,
+            name=name,
+        )
+    )
+
+
 jobs_option = click.option("--jobs", type=click.IntRange(min=1), default=4, show_default=True)
 run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=True, file_okay=False))
 

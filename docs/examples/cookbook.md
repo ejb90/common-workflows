@@ -19,6 +19,11 @@ and database file each time a recipe names them explicitly.
 | [Nested workflows](cookbook/nested.md) | Mesh and solve independently for each grid. |
 | [Collect parallel results](cookbook/join.md) | Wait for two branches and add their cell counts. |
 
+## Slurm arrays
+
+[Preview a Slurm array](cookbook/slurm/arrays.md) and see how ready
+siblings share a submission with a fixed index map.
+
 ## Model suites
 
 [Run your first suite](cookbook/suites/first.md) with three small models in
@@ -55,6 +60,7 @@ helper or preview the YAML selection with `conduct --list-models` before running
 | --- | --- |
 | [Separate SQLite file](cookbook/runs/database.md) | Store run history on a local disk and reopen it through the run directory. |
 | [Archive verified outputs](cookbook/runs/archive.md) | Save a summary and a full backup of the same calculation. |
+| [Schedule an archive step](cookbook/runs/archive-step.md) | Archive verified outputs while another task reads them. |
 | [Retry from a checkpoint](cookbook/runs/retry.md) | Continue a failed solver in a fresh workspace and inspect both attempts. |
 | [Pause and resume](cookbook/restart.md) | Check the grid before launching a solve in the same run. |
 | [Continue a simulation from a result ID](cookbook/runs/results.md) | Advance a checkpoint and append frames across three independent runs. |

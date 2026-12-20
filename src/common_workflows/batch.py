@@ -1,14 +1,18 @@
 """Submission-host decisions for Slurm. Compute nodes only write files."""
 
+import json
 import logging
 import shlex
+import sys
 from pathlib import Path
 from uuid import uuid4
 
 from . import arrays, slurm
+from .archive_worker import ArchiveRequest
 from .engine import Steps
+from .files import _directory
 from .models import SlurmScheduler, Task
-from .store import Row, Store, now, observe, record, rows, status, step_row, update
+from .store import Row, Store, now, observe, record, rows, run_row, status, step_row, update
 
 IN_FLIGHT = {"submitted", "running", "submitting"}
 FAILED = {
@@ -22,6 +26,39 @@ FAILED = {
     "REVOKED",
     "TIMEOUT",
 }
+
+
+def archive_request(db: Store, task: Task) -> ArchiveRequest:
+    address = task.archive_from
+    assert address
+    with db.read() as c:
+        producer = step_row(c, address)
+        run_id = run_row(c)["id"]
+    if producer["state"] != "succeeded":
+        raise ValueError(f"Archive producer {address} did not succeed")
+    return ArchiveRequest(
+        directory=_directory(db.steps[address], db.workspace),
+        outputs=json.loads(producer["outputs"]),
+        run_id=run_id,
+        address=address,
+        attempt=producer["attempt"],
+        profiles=task.archives,
+    )
+
+
+def payload(db: Store, task: Task) -> str:
+    if not task.archive_from:
+        return render(task)
+    # A quoted here-document keeps paths literal and avoids command-line size limits.
+    request = archive_request(db, task)
+    python = shlex.quote(sys.executable)
+    if isinstance(task.scheduler, SlurmScheduler):
+        python = '"${CW_ARCHIVE_PYTHON:-python3}"'
+    command = (
+        f"{python} -c 'from common_workflows.archive_worker import main; main()' <<'CW_REQUEST'\n"
+        f"{request.model_dump_json()}\nCW_REQUEST"
+    )
+    return render(task.model_copy(update={"commands": [command]}))
 
 
 def render(task: Task) -> str:
@@ -96,7 +133,9 @@ def _prepare(db: Store, batch: list[Row]) -> Path:
     for row in batch:
         step = row.get("_task", db.steps[row["address"]])
         assert isinstance(step, Task) and step.path
-        entries.append((row["address"], row["attempt"], db.workspace / step.path, render(step)))
+        entries.append(
+            (row["address"], row["attempt"], db.workspace / step.path, payload(db, step))
+        )
     return arrays.write_batch(db.shared, batch[0]["batch_token"], entries)
 
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import batch, checkpoints, retries, slurm
+from .archiving import archive_result as archive_result  # noqa: PLC0414
 from .engine import TERMINAL, Steps, boundary
 from .files import _fingerprint, _within, copy_reused, verify
 from .local import drain

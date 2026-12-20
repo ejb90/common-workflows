@@ -51,6 +51,10 @@ nav:
       - Tasks: concepts/tasks.md
       - Inputs: concepts/inputs.md
       - Outputs: concepts/outputs.md
+      - Archives: concepts/archives.md
+      - Parameterisation: concepts/parameterisation.md
+      - Parameter spaces: concepts/parameter-spaces.md
+      - Model suites: concepts/suites.md
       - Database access: concepts/database.md
       - Mediation and policies: concepts/mediation.md
       - Schedulers: concepts/schedulers.md
@@ -64,6 +68,8 @@ nav:
           - Run a parameter grid: examples/cookbook/grid.md
           - Nested workflows: examples/cookbook/nested.md
           - Collect parallel results: examples/cookbook/join.md
+      - Slurm arrays:
+          - Preview an array: examples/cookbook/slurm/arrays.md
       - Model suites:
           - Run your first suite: examples/cookbook/suites/first.md
           - Find and select models:
@@ -81,6 +87,7 @@ nav:
       - Run history and recovery:
           - Separate SQLite file: examples/cookbook/runs/database.md
           - Archive verified outputs: examples/cookbook/runs/archive.md
+          - Schedule an archive step: examples/cookbook/runs/archive-step.md
           - Retry from a checkpoint: examples/cookbook/runs/retry.md
           - Pause and resume: examples/cookbook/restart.md
           - Continue a simulation from a result ID: examples/cookbook/runs/results.md

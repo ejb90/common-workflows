@@ -190,3 +190,14 @@ command. A fork reuses successful prerequisites without archiving them again.
 
 See [Archive verified outputs](../examples/cookbook/runs/archive.md) for
 a full backup and a smaller summary from the same task.
+
+### Schedule a separate archive task
+
+Use `archive_from` with a full producer address and supply one or more
+`archive` profiles. The workflow must guarantee that the producer finishes
+first. Profiles select paths from the producer's declared outputs. The
+archive task uses ordinary scheduler and retry settings and reports its
+archive paths in its own diagnostics.
+
+See the [Python and YAML archive step](../examples/cookbook/runs/archive-step.md)
+and [Slurm worker requirements](slurm.md#run-an-archive-step-on-slurm).
