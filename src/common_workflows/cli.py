@@ -7,16 +7,17 @@ from typing import Any, Literal
 
 import click
 from rich.console import Console
-from rich.table import Table
-from rich.text import Text
-from rich.tree import Tree
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import api, batch, local, slurm
 from .diagnostics import diagnose, export_diagnostics, render_report
+from .engine import Steps
+from .history import all_attempts
 from .models import Database, SlurmScheduler, Task, _definition, resolve, warnings_for
 from .specification import SuiteFilters, load_spec
 from .store import Store
+from .viz import load_view, render_steps
+from .viz_filter import COLUMNS
 
 
 class Commands(click.Group):
@@ -67,6 +68,8 @@ def main() -> None:
 
 def report(run: api.Run) -> None:
     click.echo(f"{run.status}  {run.id}  {run.directory}")
+    for address, result_id in run.results.items():
+        click.echo(f"result  {address}  {result_id}")
     info = diagnose(run.directory)
     if run.status != "succeeded" or info.counts.get("failed"):
         click.echo(render_report(info, problems_only=True), err=True)
@@ -127,6 +130,31 @@ def _selection_counts(selections: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _compact_preview(steps: Steps, warnings: list[str]) -> None:
+    """Show potential submissions in definition order, before admission or staging."""
+    arrays = batch.preview_arrays(steps)
+    members = {
+        address: f"array {number}[{index}]"
+        for number, candidate in enumerate(arrays, 1)
+        for index, address in enumerate(candidate["addresses"])
+    }
+    click.echo("Submission preview (dry run, nothing submitted)")
+    for address, step in steps.items():
+        if not isinstance(step, Task):
+            label: str = step.mode
+            if step.max_parallel:
+                label += f" (limit {step.max_parallel})"
+        elif isinstance(step.scheduler, SlurmScheduler):
+            label = f"Slurm {step.scheduler.name}  {members.get(address, 'single job')}"
+        else:
+            label = "local Bash"
+        click.echo(f"{address}  {label}")
+    for number, candidate in enumerate(arrays, 1):
+        click.echo(f"Slurm array {number} candidate  {candidate['argument']}")
+    for warning in warnings:
+        click.echo(f"Warning: {warning}")
+
+
 @main.command()
 @verbose
 @click.argument("files", nargs=-1, type=click.Path(path_type=Path))
@@ -148,6 +176,9 @@ def _selection_counts(selections: dict[str, Any]) -> dict[str, Any]:
 )
 @click.option(
     "--dry-run", is_flag=True, help="Preview selections, expanded steps and scripts as JSON."
+)
+@click.option(
+    "--compact", is_flag=True, help="With --dry-run, show steps and candidate submissions as text."
 )
 @click.option("--list-models", is_flag=True, help="Show selected suite models without running.")
 @click.option(
@@ -180,6 +211,7 @@ def conduct(
     directory: Path | None,
     shared_directory: Path | None,
     dry_run: bool,
+    compact: bool,
     list_models: bool,
     names: tuple[str, ...],
     keywords: tuple[str, ...],
@@ -191,6 +223,8 @@ def conduct(
     jobs: int,
 ) -> None:
     """Load an optional Python definition, merge YAML layers in order and run the workflow."""
+    if compact and not dry_run:
+        raise click.UsageError("--compact requires --dry-run")
     if files and spec:
         raise click.UsageError("Use either positional files or --spec for all layers")
     files = files or spec
@@ -228,6 +262,9 @@ def conduct(
         api.validate_boundaries(steps, start_at, stop_after, prior)
         if prior and start_at:
             api.validate_reuse(Store(prior), steps, start_at)
+        if compact:
+            _compact_preview(steps, warnings_for(workflow))
+            return
         click.echo(
             json.dumps(
                 {
@@ -285,50 +322,58 @@ def mediate(directory: Path, attempt: str) -> None:
 @run_arg
 @click.option("--json", "as_json", is_flag=True)
 @click.option("--timeline", is_flag=True)
+@click.option("--attempts", is_flag=True, help="Show every task attempt in the tree or table.")
 @click.option("--table", "as_table", is_flag=True)
-def viz(directory: Path, as_json: bool, timeline: bool, as_table: bool) -> None:
-    """Show the state tree, transition history or machine-readable report."""
+@click.option("--columns", help=f"Comma-separated tree or table columns: {', '.join(COLUMNS)}.")
+@click.option(
+    "--filter",
+    "expression",
+    help="Case-sensitive =, !=, contains or excludes. Combine with NOT, AND, OR and parentheses.",
+)
+@click.option(
+    "--config",
+    type=click.Path(path_type=Path, exists=True, dir_okay=False),
+    help="Read columns and filter from a TOML [viz] table.",
+)
+def viz(
+    directory: Path,
+    as_json: bool,
+    timeline: bool,
+    attempts: bool,
+    as_table: bool,
+    columns: str | None,
+    expression: str | None,
+    config: Path | None,
+) -> None:
+    """Show the state tree, transition history or machine-readable report.
+
+    Tree and table options override COMMON_WORKFLOWS_VIZ_COLUMNS and
+    COMMON_WORKFLOWS_VIZ_FILTER, which override the file. Missing values
+    fail all comparisons. Quote strings with double quotes to include spaces.
+    """
+    if as_json or timeline:
+        if attempts:
+            raise click.UsageError("--attempts requires tree or table output")
+        if columns is not None or expression is not None or config is not None:
+            raise click.UsageError("--columns, --filter and --config require tree or table output")
+        data = api.inspect_run(directory)
+        if as_json:
+            click.echo(json.dumps(data))
+        else:
+            for e in data["events"]:
+                click.echo(
+                    f"{e['timestamp']} {e['address'] or 'run'} {e['state']} {e['detail'] or ''}"
+                )
+        return
+
+    view = load_view(columns, expression, config)
     data = api.inspect_run(directory)
-    if not (as_json or timeline) and any(
+    if view.predicate is None and any(
         r["state"] in {"failed", "skipped"} for r in data["steps"].values()
     ):
         click.echo(render_report(diagnose(directory), problems_only=True))
-    if as_json:
-        click.echo(json.dumps(data))
-    elif as_table:
-        table = Table(
-            "Address",
-            "State",
-            "Exit",
-            "Attempt",
-            "Slurm job",
-            "Detail",
-            title=f"Run {data['status']}",
-        )
-        for a, r in data["steps"].items():
-            detail = r["detail"] or ("reused" if r["reused"] else "")
-            table.add_row(
-                Text(a),
-                r["state"],
-                str(r["exit_code"]) if r["exit_code"] is not None else "—",
-                r["attempt"],
-                r.get("job_id") or "—",
-                Text(detail),
-            )
-        Console().print(table)
-    elif timeline:
-        for e in data["events"]:
-            click.echo(f"{e['timestamp']} {e['address'] or 'run'} {e['state']} {e['detail'] or ''}")
-    else:
-        root = Tree(Text(f"{data['id']}  {data['status']}"))
-        nodes = {"": root}
-        for a, r in data["steps"].items():
-            parent, _, name = a.rpartition("/")
-            label = f"{name}  {r['state']}  {r['attempt']}  {r['detail'] or ''}"
-            if r.get("job_id"):
-                label += f"  Slurm {r['job_id']} {r['scheduler_state']}"
-            nodes[a] = nodes[parent].add(Text(label))
-        Console().print(root)
+    history = all_attempts(directory) if attempts else None
+    Console().print(render_steps(data, view, as_table, history))
 
 
 @main.command()
@@ -400,3 +445,27 @@ def diagnostic_command(
             click.echo(event.model_dump_json())
     else:
         click.echo(render_report(info, detailed=bool(step or attempt)))
+
+
+@main.command()
+@verbose
+@run_arg
+@click.argument("step")
+@click.option("--override", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@jobs_option
+def retry(directory: Path, step: str, override: Path | None, jobs: int) -> None:
+    """Request one more attempt for a failed task."""
+    import yaml
+
+    from .models import Retry
+    from .specification import _parse_yaml
+
+    policy = None
+    if override:
+        try:
+            policy = Retry.model_validate(
+                _parse_yaml(override.read_text(), override, bind_inputs=False)
+            )
+        except yaml.YAMLError as exc:
+            raise ValueError(str(exc)) from exc
+    report(api.retry(directory, step, override=policy, jobs=jobs))

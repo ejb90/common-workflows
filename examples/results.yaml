@@ -1,0 +1,18 @@
+tasks:
+  solve:
+    inputs: [{source: data/increment.txt}]
+    commands:
+      - read -r step < increment.txt
+      - 'value=0'
+      - 'if test -f restart.dump; then read -r value < restart.dump; fi'
+      - 'echo "$((value + step))" > restart.dump'
+      - cat restart.dump >> frames.txt
+    outputs: [{path: restart.dump}, {path: frames.txt}]
+    result:
+      name: sample
+      artifacts: {checkpoint: restart.dump, frames: frames.txt}
+
+workflow:
+  name: study
+  result_store: .common-workflows/results
+  tasks: [solve]

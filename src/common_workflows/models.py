@@ -448,15 +448,105 @@ class PayloadTimeout(_Spec):
         return wallclock - self.reserve
 
 
+class Result(_Spec):
+    """Publish staged inputs and explicitly named, verified task outputs."""
+
+    name: Key
+    include_inputs: StrictBool = True
+    artifacts: dict[Key, RelativePath] = Field(default_factory=dict)
+    metadata: dict[str, str] = Field(default_factory=dict)
+
+
+class Restart(_Spec):
+    """Restore a fixed result, optionally selecting a subset of its artifacts."""
+
+    result: str = Field(pattern=r"^[0-9a-f]{32}$")
+    include_inputs: StrictBool = True
+    artifacts: list[Key] | None = None
+
+    @model_validator(mode="after")
+    def _selection(self) -> Self:
+        if self.artifacts is not None and len(set(self.artifacts)) != len(self.artifacts):
+            raise ValueError("duplicate restart artifact")
+        return self
+
+
+class CheckpointInput(_Spec):
+    """Stage a verified checkpoint under a writable workspace-relative path."""
+
+    checkpoint: Key
+    destination: RelativePath
+
+
+class RetryOn(_Spec):
+    """Explicit failure conditions, matched as alternatives."""
+
+    exit_codes: list[Annotated[int, Field(strict=True, ge=1, le=255)]] = Field(default_factory=list)
+    timeout: StrictBool = False
+    output_verification: StrictBool = False
+    scheduler_states: list[
+        Literal[
+            "BOOT_FAIL",
+            "DEADLINE",
+            "FAILED",
+            "NODE_FAIL",
+            "OUT_OF_MEMORY",
+            "PREEMPTED",
+            "REVOKED",
+            "TIMEOUT",
+        ]
+    ] = Field(default_factory=list)
+
+
+def _valid_commands(commands: list[str]) -> list[str]:
+    if any(not command.strip() or "\0" in command for command in commands):
+        raise ValueError("commands must be nonblank and cannot contain NUL")
+    return commands
+
+
+class Retry(_Spec):
+    """Bound attempts including the initial execution. Overrides replace whole fields."""
+
+    max_attempts: PositiveCount = 1
+    delay: int = Field(default=0, ge=0, strict=True)
+    on: RetryOn | None = None
+    inputs: list[Input | CheckpointInput] | None = None
+    commands: Annotated[list[str], Field(min_length=1), AfterValidator(_valid_commands)] | None = (
+        None
+    )
+    scheduler: Scheduler | None = None
+    checkpoint_policy: Literal["latest_valid", "previous_attempt"] = "latest_valid"
+    missing_checkpoint: Literal["fail", "initial"] = "fail"
+
+
 class Task(Step):
+    checkpoints: dict[Key, Output] = Field(default_factory=dict)
+    retry: Retry | None = None
     commands: list[str] = Field(min_length=1)
     timeout: PayloadTimeout | None = None
+    result: Result | None = None
+    restart: Restart | None = None
+
+    @model_validator(mode="after")
+    def _publication(self) -> Self:
+        if self.checkpoints:
+            writes = {out.path for out in [*self.outputs, *self.checkpoints.values()]}
+            _disjoint([item.destination for item in self.inputs if not item.glob] + list(writes))
+        if self.result:
+            paths = list(self.result.artifacts.values())
+            _disjoint(paths)
+            if missing := set(paths) - {output.path for output in self.outputs}:
+                raise ValueError(f"Result artifacts must be declared outputs: {missing}")
+        return self
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         fields: dict[str, object] = handler(self)
-        if self.timeout is None:
-            fields.pop("timeout", None)
+        if not self.checkpoints:
+            fields.pop("checkpoints", None)
+        for key in ("timeout", "result", "restart", "retry"):
+            if fields.get(key) is None:
+                fields.pop(key, None)
         return fields
 
     def timeout_seconds(self) -> int | None:
@@ -464,16 +554,45 @@ class Task(Step):
             return None
         return self.timeout.seconds(self.scheduler.wallclock if self.scheduler else None)
 
-    @field_validator("commands")
-    @classmethod
-    def _commands(cls, commands: list[str]) -> list[str]:
-        if any(not command.strip() or "\0" in command for command in commands):
-            raise ValueError("commands must be nonblank and cannot contain NUL")
-        return commands
+    _commands = field_validator("commands")(_valid_commands)
 
     @property
     def children(self) -> list[Task | Workflow]:
         return []
+
+
+def retry_task(step: Task, policy: Retry) -> Task:
+    """Apply retry overrides to a resolved task. Checkpoint files are staged separately."""
+    scheduler = policy.scheduler or step.scheduler
+    if scheduler and scheduler.backend != (step.scheduler or BashScheduler()).backend:
+        raise ValueError("retry scheduler cannot change backend")
+    if step.timeout:
+        step.timeout.seconds(scheduler.wallclock if scheduler else None)
+    inputs = step.inputs
+    restart = step.restart
+    destinations = []
+    if policy.inputs is not None:
+        inputs = [item for item in policy.inputs if isinstance(item, Input)]
+        restart = None
+        for item in policy.inputs:
+            if isinstance(item, CheckpointInput):
+                if item.checkpoint not in step.checkpoints:
+                    raise ValueError(f"unknown checkpoint {item.checkpoint!r}")
+                destinations.append(item.destination)
+    _disjoint(destinations)
+    writes = {out.path for out in [*step.outputs, *step.checkpoints.values()]}
+    # A checkpoint can be updated in place. Ordinary inputs must remain disjoint.
+    _disjoint(
+        [item.destination for item in inputs if not item.glob] + list(writes | set(destinations))
+    )
+    return step.model_copy(
+        update={
+            "scheduler": scheduler,
+            "commands": policy.commands if policy.commands is not None else step.commands,
+            "inputs": inputs,
+            "restart": restart,
+        }
+    )
 
 
 class Database(_Spec):
@@ -492,6 +611,16 @@ class Database(_Spec):
 
 class Workflow(Step):
     database: Database | None = None
+    result_store: PathValue | None = None
+
+    @field_validator("result_store")
+    @classmethod
+    def _store_path(cls, value: Path | None) -> Path | None:
+        if value is None:
+            return None
+        if not value.name.strip() or value.name == ".." or "\0" in str(value):
+            raise ValueError("expected a dedicated result_store directory")
+        return value.absolute()
 
     tasks: list[Task | Workflow] = Field(min_length=1, max_length=MAX_STEPS)
     mode: Literal["serial", "parallel"] = "serial"
@@ -502,6 +631,8 @@ class Workflow(Step):
     @model_serializer(mode="wrap")
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         fields: dict[str, object] = handler(self)
+        if self.result_store is None:
+            fields.pop("result_store", None)
         if self.database is None:
             fields.pop("database", None)
         return fields
@@ -515,6 +646,8 @@ class Workflow(Step):
         keys: set[str] = set()
         destinations = [item.destination for item in self.inputs if not item.glob]
         for child in self.tasks:
+            if isinstance(child, Workflow) and child.result_store is not None:
+                raise ValueError("Only the root workflow can configure result_store")
             if isinstance(child, Workflow) and child.database is not None:
                 raise ValueError("Only the root workflow can configure a database")
             key = child.address_key
@@ -529,7 +662,10 @@ class Workflow(Step):
 def _check_dependencies(steps: dict[str, Task | Workflow], *, scope: str | None = None) -> None:
     order = {address: i for i, address in enumerate(steps)}
     for target, step in steps.items():
-        for item in step.inputs:
+        inputs = list(step.inputs)
+        if isinstance(step, Task) and step.retry and step.retry.inputs:
+            inputs.extend(item for item in step.retry.inputs if isinstance(item, Input))
+        for item in inputs:
             source = item.producer
             if source is None:
                 continue
@@ -657,8 +793,12 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
             update={"key": key, "path": directory, "scheduler": scheduler or BashScheduler()}
         )
         if isinstance(occurrence, Task):
+            if (occurrence.result or occurrence.restart) and root.result_store is None:
+                raise ValueError(f"{address}: configure result_store on the root workflow")
             try:
                 occurrence.timeout_seconds()
+                if occurrence.retry:
+                    retry_task(occurrence, occurrence.retry)
             except ValueError as exc:
                 raise ValueError(f"{address}: {exc}") from exc
         steps[address] = occurrence

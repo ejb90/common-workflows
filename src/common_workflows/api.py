@@ -5,16 +5,17 @@ import shutil
 import time
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
-from . import batch, slurm
+from . import batch, checkpoints, retries, slurm
 from .engine import TERMINAL, Steps, boundary
-from .files import check_inputs, copy_reused, stage, verify
+from .files import _fingerprint, _within, copy_reused, verify
 from .local import drain
-from .models import Database, Workflow, resolve, warnings_for
-from .store import Row, Store, record, rows, run_row, uses_slurm
+from .models import Database, Retry, Task, Workflow, resolve, warnings_for
+from .reuse import prepare, published, repository
+from .store import Row, Store, record, rows, run_row, update, uses_slurm
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class Run:
     directory: Path
     id: str
     status: str
+    results: dict[str, str] = field(default_factory=dict, hash=False)
 
 
 def inspect_run(directory: Path) -> Row:
@@ -39,15 +41,47 @@ def inspect_run(directory: Path) -> Row:
 def _handle(db: Store) -> Run:
     with db.read() as c:
         row = run_row(c)
-    return Run(db.directory, row["id"], row["status"])
+        return Run(db.directory, row["id"], row["status"], published(c))
+
+
+def _checkpoint_inputs(db: Store, sources: str, destination: Path | None = None) -> dict[str, str]:
+    """Validate immutable seeds separately from files updated by the solver."""
+    inputs = {}
+    for key, item in json.loads(sources).items():
+        relative = Path("checkpoints") / item["name"]
+        origin = _within(retries.base(db, item["attempt"]), relative)
+        digest = item["sha256"]
+        if destination:
+            target = _within(destination, Path("attempts") / item["attempt"] / relative)
+            checkpoints.restore(origin, target, digest)
+        elif _fingerprint(origin) != digest:
+            raise ValueError(f"Checkpoint changed: {key}")
+        inputs[key] = digest
+    return inputs
 
 
 def _validate_evidence(db: Store, current: dict[str, Row], addresses: list[str]) -> None:
+    with db.read() as c:
+        results = published(c)
+        effective = db.execution(c)
+        sources: dict[str, str] = (
+            dict(
+                c.exec_driver_sql(
+                    "SELECT attempt,sources FROM attempts WHERE final_row IS NULL"
+                ).all()
+            )
+            if db.multiple
+            else {}
+        )
     errors = []
     for a in addresses:
         r = current[a]
         try:
-            if check_inputs(a, db.steps, db.workspace) != json.loads(r["inputs"]):
+            if a in results:
+                repository(db.steps).verify(results[a])
+            inputs = prepare(a, effective, db.workspace, validate_only=True)
+            inputs.update(_checkpoint_inputs(db, sources.get(r["attempt"], "{}")))
+            if inputs != json.loads(r["inputs"]):
                 raise ValueError("inputs changed")
             if r["state"] == "succeeded" and verify(
                 db.steps[a], db.workspace, r["started_ns"]
@@ -88,8 +122,23 @@ def _reuse(
     old: Store, steps: Steps, start: str, new: Path, current: dict[str, Row]
 ) -> dict[str, Row]:
     result = {}
+    with old.read() as c:
+        results = published(c)
+        effective = old.execution(c)
+        overrides = (
+            {
+                a: (spec, sources)
+                for a, spec, sources in c.exec_driver_sql(
+                    "SELECT address,specification,sources FROM attempts WHERE final_row IS NULL AND specification IS NOT NULL"
+                )
+            }
+            if old.multiple
+            else {}
+        )
     for a, r in current.items():
-        inputs = stage(a, steps, new)
+        inputs = prepare(a, effective, new, reused=True)
+        if a in overrides:
+            inputs.update(_checkpoint_inputs(old, overrides[a][1], new.parent))
         if inputs != json.loads(r["inputs"]):
             raise ValueError(f"{a}: inputs changed during fork")
         if start.startswith(a + "/"):
@@ -104,7 +153,11 @@ def _reuse(
                 "outputs": r["outputs"],
                 "started_ns": r["started_ns"],
                 "reused": 1,
-                "evidence": {"prior_attempt": r["attempt"]},
+                "overrides": overrides.get(a),
+                "evidence": {
+                    "prior_attempt": r["attempt"],
+                    **({"result_id": results[a]} if a in results else {}),
+                },
             }
     return result
 
@@ -133,7 +186,12 @@ def validate_database(
         raise ValueError("Keep SQLite outside the shared Slurm directory")
     if directory and database.is_relative_to(directory.resolve()):
         relative = database.relative_to(directory.resolve())
-        if not relative.parts or relative.parts[0] in {"work", "attempts", ".database.json"}:
+        if not relative.parts or relative.parts[0] in {
+            "work",
+            "attempts",
+            ".database.json",
+            "result-inputs",
+        }:
             raise ValueError("Database conflicts with a reserved run path")
     if prior and database.is_relative_to(prior.resolve()):
         raise ValueError("Fork outside the prior run directories")
@@ -186,6 +244,19 @@ def conduct(
                 candidate.is_relative_to(base) for base in (old.directory, old.shared) if base
             ):
                 raise ValueError("Fork outside the prior run directories")
+    if workflow.result_store:
+        root = workflow.result_store.resolve()
+        for base in (
+            path,
+            shared,
+            database_path,
+            old.directory if old else None,
+            old.shared if old else None,
+        ):
+            if base and (root.is_relative_to(base) or base.is_relative_to(root)):
+                raise ValueError(
+                    "Keep result_store separate from run, database and shared directories"
+                )
     if shared and shared.exists():
         raise FileExistsError(f"Shared directory already exists: {shared}")
     evidence = validate_reuse(old, steps, start_at) if old and start_at else {}
@@ -234,4 +305,58 @@ def cancel(directory: Path) -> Run:
             db.decide(c, cancel=True)
     if db.shared:
         batch.cancel_jobs(db)
+    return _handle(db)
+
+
+def retry(directory: Path, step: str, *, override: Retry | None = None, jobs: int = 4) -> Run:
+    """Reopen failed ancestors and issue one explicit additional attempt."""
+    if jobs < 1:
+        raise ValueError("jobs must be positive")
+    db = Store(directory)
+    db.check_mount()
+    task = db.steps.get(step)
+    if not isinstance(task, Task) or not db.multiple:
+        raise ValueError("Expected a full task address in a run with attempt history")
+    with db.read() as c:
+        current = rows(c)
+        row = current[step]
+        if run_row(c)["status"] != "failed" or row["state"] != "failed":
+            raise ValueError("Expected a failed task in a failed run")
+        meta = retries.metadata(c, row["attempt"])
+    ancestors = [a for a in current if step.startswith(a + "/")]
+    reopen: list[str] = []
+    for a in ancestors:
+        group = db.steps[a]
+        assert isinstance(group, Workflow)
+        if current[a]["state"] != "failed":
+            raise ValueError("Cannot reopen a completed group")
+        # Only reopen whole skipped branches. A completed peer can contain
+        # intentionally skipped descendants under its own failure policy.
+        branch = a + "/" + step[len(a) + 1 :].split("/")[0]
+        for other, sibling in current.items():
+            if other.rpartition("/")[0] != a or other == branch:
+                continue
+            if sibling["state"] == "skipped":
+                reopen.extend(k for k in current if k == other or k.startswith(other + "/"))
+            elif group.mode == "serial" and sibling["ordinal"] > row["ordinal"]:
+                raise ValueError("Downstream work already started, fork instead")
+    _validate_evidence(
+        db, current, [a for a, r in current.items() if a in ancestors or r["state"] == "succeeded"]
+    )
+    policy = override or task.retry or Retry()
+    selected = retries.select(db, step, policy, meta)
+    if db.shared:
+        slurm.preflight()
+    with db.write() as c:
+        if run_row(c)["status"] != "failed" or rows(c) != current:
+            raise ValueError("Run changed during retry")
+        c.exec_driver_sql("UPDATE run SET status='running'")
+        record(c, None, "running", previous="failed", source="manual")
+        for a in ancestors:
+            update(c, a, "active", source="manual")
+        for a in reopen:
+            update(c, a, "waiting", source="manual")
+        retries.enqueue(c, row, meta, *selected, manual=True, delay=policy.delay)
+        db.decide(c)
+    drain(db, jobs)
     return _handle(db)

@@ -14,10 +14,11 @@ from typing import Any
 
 from sqlalchemy import Connection
 
-from . import batch, slurm
+from . import batch, retries, slurm
 from .engine import PENDING, TERMINAL
-from .files import stage, verify
+from .files import _within, verify
 from .models import BashScheduler, Task
+from .reuse import prepare, publish
 from .store import Row, Store, now, observe, record, rows, status, step_row, update
 
 log = logging.getLogger(__name__)
@@ -64,6 +65,14 @@ def mediate(db: Store, attempt: str) -> str:
     """Consume only an atomic receipt belonging to this run."""
     with db.read() as c:
         r = c.exec_driver_sql("SELECT address FROM steps WHERE attempt=?", (attempt,)).first()
+        if (
+            r is None
+            and db.multiple
+            and c.exec_driver_sql(
+                "SELECT 1 FROM attempts WHERE attempt=? AND final_row IS NOT NULL", (attempt,)
+            ).first()
+        ):
+            return "ignored"
         if r is None or not isinstance(db.steps[r[0]], Task):
             raise ValueError("Unknown task attempt")
         a = r[0]
@@ -76,6 +85,8 @@ def mediate(db: Store, attempt: str) -> str:
     timed_out = batch.payload_timed_out(db.directory, attempt, code)
     with db.write() as c:
         row = step_row(c, a)
+        if row["attempt"] != attempt:
+            return "ignored"
         if row["state"] not in {"submitting", "running"}:
             if row["exit_code"] != code:
                 record(c, a, "conflict", f"Ignored late exit {code}")
@@ -172,6 +183,8 @@ def _launch(db: Store, row: Row, step: Task) -> None:
                     return
     log.info("%s  wrapper returned %s after %.3fs", a, proc.returncode, time.monotonic() - start)
     with db.write() as c:
+        if step_row(c, a)["attempt"] != attempt:
+            return
         if db.diagnostics:
             record(
                 c,
@@ -202,16 +215,35 @@ def _launch(db: Store, row: Row, step: Task) -> None:
 
 def _perform(db: Store, row: Row) -> None:
     a = row["address"]
-    step = db.steps[a]
+    with db.read() as c:
+        if step_row(c, a)["attempt"] != row["attempt"]:
+            return
+        steps = db.execution(c)
+        meta = (
+            retries.metadata(c, row["attempt"])
+            if db.multiple and isinstance(steps[a], Task)
+            else None
+        )
+    step = steps[a]
     phase = PENDING[row["state"]]
     checks: list[Row] = []
     start = time.monotonic()
 
+    extra: Row = {}
+    result_phase: str | None = None
+
     def facts() -> Row:
-        return {"files": checks, "phase_seconds": time.monotonic() - start}
+        return {**extra, "files": checks, "phase_seconds": time.monotonic() - start}
 
     log.debug("%s  %s attempt %s", a, phase, row["attempt"])
     try:
+        if phase in {"assessing", "retrying"}:
+            assert isinstance(step, Task)
+            if phase == "assessing":
+                retries.assess(db, row, step)
+            else:
+                retries.archive(db, row, step)
+            return
         if phase == "submitting":
             assert isinstance(step, Task)
             _launch(db, row, step)
@@ -221,9 +253,29 @@ def _perform(db: Store, row: Row) -> None:
                 for item in step.inputs:
                     if item.producer and step_row(c, item.producer)["state"] != "succeeded":
                         raise ValueError(f"Producer {item.producer} did not succeed")
-            evidence = stage(a, db.steps, db.workspace, checks)
+            if isinstance(step, Task) and step.restart:
+                result_phase = "restart"
+            evidence = prepare(
+                a,
+                steps,
+                db.workspace,
+                checks,
+                capture=(
+                    _within(db.directory, Path("result-inputs") / row["attempt"])
+                    if isinstance(step, Task) and step.result and step.result.include_inputs
+                    else None
+                ),
+            )
+            if isinstance(step, Task) and step.result:
+                extra["result_inputs"] = [
+                    item["path"]
+                    for item in checks
+                    if step.result.include_inputs and item["mode"] != "restart_artifact"
+                ]
+            if meta and isinstance(step, Task):
+                retries.restore(db, step, meta, evidence, checks)
             with db.write() as c:
-                if step_row(c, a)["state"] != phase:
+                if step_row(c, a)["state"] != phase or step_row(c, a)["attempt"] != row["attempt"]:
                     return
                 _finish(
                     db,
@@ -237,8 +289,18 @@ def _perform(db: Store, row: Row) -> None:
                 )
         else:
             outputs = verify(step, db.workspace, row["started_ns"], checks)
+            captured = retries.capture(db, row, step) if isinstance(step, Task) else {}
+            if isinstance(step, Task) and step.result:
+                result_phase = "publication"
+                with db.read() as c:
+                    if step_row(c, a)["state"] != phase:
+                        return
+                    cancelled = status(c) == "cancelling"
+                if not cancelled:
+                    extra["result_id"] = publish(db, step, row, outputs)
             with db.write() as c:
-                if step_row(c, a)["state"] == phase:
+                if step_row(c, a)["state"] == phase and step_row(c, a)["attempt"] == row["attempt"]:
+                    retries.save(c, row, captured)
                     _finish(
                         db,
                         c,
@@ -250,7 +312,19 @@ def _perform(db: Store, row: Row) -> None:
                     )
     except (ValueError, OSError) as exc:
         with db.write() as c:
+            if step_row(c, a)["attempt"] != row["attempt"]:
+                return
             if step_row(c, a)["state"] == phase:
+                if phase in {"assessing", "retrying"}:
+                    update(
+                        c,
+                        a,
+                        "cancelled" if status(c) == "cancelling" else "failed",
+                        source="retry",
+                        detail=str(exc),
+                    )
+                    db.decide(c)
+                    return
                 source = {
                     "checking": "verification",
                     "staging": "staging",
@@ -259,6 +333,8 @@ def _perform(db: Store, row: Row) -> None:
                 reason = checks[-1].get("reason") if checks else None
                 if isinstance(exc, FileNotFoundError) and checks:
                     reason = "missing_output" if phase == "checking" else "missing_input"
+                if result_phase and (not checks or checks[-1]["status"] == "passed"):
+                    reason = result_phase + "_failed"
                 if checks and checks[-1]["status"] == "failed":
                     checks[-1]["reason"] = reason or source + "_failed"
                 _finish(
@@ -287,11 +363,26 @@ def drain(db: Store, jobs: int) -> None:
         while True:
             while len(pending) < jobs and (row := db.claim()) is not None:
                 pending.add(pool.submit(_perform, db, row))
+            if not pending and db.shared and batch.dispatch(db):
+                continue
+            delay = None
+            if db.multiple and len(pending) < jobs:
+                with db.read() as c:
+                    due = (
+                        c.exec_driver_sql(
+                            "SELECT min(ready_at) FROM attempts JOIN steps USING(attempt) WHERE state='retry'"
+                        ).scalar_one()
+                        if status(c) == "running"
+                        else None
+                    )
+                if due is not None:
+                    delay = min(0.25, max(0.0, due - time.time()))
             if not pending:
-                if db.shared and batch.dispatch(db):
-                    continue
-                return
-            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                if delay is None:
+                    return
+                time.sleep(delay)
+                continue
+            done, pending = wait(pending, timeout=delay, return_when=FIRST_COMPLETED)
             for future in done:
                 future.result()
 
@@ -333,6 +424,14 @@ def reconcile(
             report.append(f"{a}: replay receipt")
             if apply:
                 mediate(db, attempt)
+        elif state in {"assessing", "retrying"}:
+            report.append(f"{a}: repeat {state}")
+            if apply:
+                with db.write() as c:
+                    latest = step_row(c, a)
+                    if latest["state"] == state and latest["attempt"] == attempt:
+                        update(c, a, "assess" if state == "assessing" else "retry")
+                        db.decide(c)
         elif state == "checking":
             report.append(f"{a}: repeat verification")
             if apply:

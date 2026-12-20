@@ -23,7 +23,19 @@ uv run --locked common-workflows viz demo
 uv run --locked common-workflows diagnose demo --step demo/total
 ```
 
+[Select columns and filter steps](docs/cli.md#select-columns-and-filter-steps)
+in the tree or table. To preview Slurm array candidates offline, use
+[`conduct --dry-run --compact`](docs/cli.md#preview-submissions).
+
 Use a new directory for each run. Review commands before running them, since they execute with your permissions.
+
+To [retry a failed solver](docs/examples/cookbook/runs/retry.md), configure
+a retry limit and select the checkpoint files the next attempt needs.
+Use `common-workflows viz DIRECTORY --attempts` to inspect the history.
+
+To [continue a simulation from a result ID](docs/examples/cookbook/runs/results.md),
+publish selected restart files and staged inputs to a local store. A later run
+can use these files even if the original run directory is unavailable.
 
 Each run stores its history in `run.sqlite` by default. To choose a separate
 local file, see [database configuration](docs/concepts/database.md).

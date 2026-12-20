@@ -193,6 +193,7 @@ class Store:
         self.directory = directory.resolve()
         self.shared = shared
         self.diagnostics = create
+        self.multiple = create
         self.locator = self.directory / ".database.json"
         db = database or self.directory / "run.sqlite"
         expected_id = None
@@ -237,6 +238,11 @@ class Store:
                 row = run_row(c)
                 if expected_id is not None and row["id"] != expected_id:
                     raise ValueError("Database belongs to a different run")
+                self.multiple = bool(
+                    c.exec_driver_sql(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts'"
+                    ).first()
+                )
                 self.diagnostics = bool(
                     c.exec_driver_sql(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_evidence'"
@@ -264,6 +270,7 @@ class Store:
     @contextmanager
     def read(self) -> Iterator[Connection]:
         with self.engine.connect() as c:
+            c.info["diagnostics"] = self.diagnostics
             c.exec_driver_sql("BEGIN")
             yield c
 
@@ -322,18 +329,50 @@ class Store:
                     "INSERT INTO steps(address,ordinal,id,attempt,state,backend) VALUES(?,?,?,?,?,?)",
                     (a, i, uuid4().hex, uuid4().hex, "waiting", step.scheduler.backend),
                 )
+                if isinstance(step, Task):
+                    c.exec_driver_sql(
+                        "INSERT INTO attempts(attempt,address,number) SELECT attempt,address,1 FROM steps WHERE address=?",
+                        (a,),
+                    )
                 if a in reused:
-                    update(c, a, source="fork", **reused[a])
+                    fields = reused[a].copy()
+                    if overrides := fields.pop("overrides", None):
+                        c.exec_driver_sql(
+                            "UPDATE attempts SET specification=?, sources=? WHERE address=?",
+                            (*overrides, a),
+                        )
+                    update(c, a, source="fork", **fields)
             self.decide(c)
         if self.database != self.directory / "run.sqlite":
             with self.locator.open("x", encoding="utf-8") as stream:
                 json.dump({"path": str(self.database), "id": run_id}, stream)
+
+    def execution(self, c: Connection) -> Steps:
+        """Resolve saved retry overrides without changing the original snapshot."""
+        if not self.multiple:
+            return self.steps
+        effective = self.steps.copy()
+        for address, raw in c.exec_driver_sql(
+            "SELECT address,specification FROM attempts WHERE final_row IS NULL AND specification IS NOT NULL"
+        ):
+            effective[address] = Task.model_validate_json(raw)
+        return effective
 
     def decide(self, c: Connection, completed: str | None = None, *, cancel: bool = False) -> None:
         run = c.exec_driver_sql("SELECT status, stop_after FROM run").mappings().one()
         if run["status"] == "paused" and not cancel:
             return
         states = {a: s for a, s in c.exec_driver_sql("SELECT address,state FROM steps")}
+        if (
+            completed
+            and states[completed] == "failed"
+            and run["status"] == "running"
+            and self.multiple
+        ):
+            task = self.steps[completed]
+            if isinstance(task, Task) and (task.retry or task.checkpoints):
+                update(c, completed, "assess", source="retry")
+                states[completed] = "assess"
         result = advance(
             self.steps,
             states,
@@ -357,7 +396,12 @@ class Store:
             query = "SELECT * FROM steps WHERE state IN ('ready','executable','verify')"
             if self.shared:
                 query += " AND NOT (state='executable' AND backend='slurm')"
-            row = c.exec_driver_sql(query + " ORDER BY ordinal LIMIT 1").mappings().first()
+            params: tuple[float, ...] = ()
+            if self.multiple:
+                query = query.replace("'verify'", "'verify','assess','retry'")
+                query += " AND (state!='retry' OR attempt IN (SELECT attempt FROM attempts WHERE ready_at<=?))"
+                params = (time.time(),)
+            row = c.exec_driver_sql(query + " ORDER BY ordinal LIMIT 1", params).mappings().first()
             if row is None:
                 return None
             phase = PENDING[row["state"]]

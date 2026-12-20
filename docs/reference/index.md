@@ -6,8 +6,8 @@ Import these names from `common_workflows`. The examples use [pathlib.Path](http
 
 | Model | Required fields | Common options |
 | --- | --- | --- |
-| `Task` | `name`, non-empty `commands` | `key`, `path`, `inputs`, `outputs`, `scheduler` |
-| `Workflow` | `name`, non-empty `tasks` | Shared step fields plus `mode`, `failure`, `success`, `max_parallel` and root-only `database` |
+| `Task` | `name`, non-empty `commands` | `key`, `path`, `inputs`, `outputs`, `scheduler`, `result`, `restart`, `checkpoints`, `retry` |
+| `Workflow` | `name`, non-empty `tasks` | Shared step fields plus `mode`, `failure`, `success`, `max_parallel` and root-only `database` and `result_store` |
 | [`Parametrisation`](#expand-a-task-with-parameters) | `values` | `bindings` for task fields |
 | [`ParameterSpace`](#run-a-parameter-grid) | `name`, `template`, `axes` | Workflow settings including `max_parallel` |
 | [`Suite`](#run-a-suite-of-models) | `name`, `workflow`, `directories` | Workflow settings plus discovery and selection filters |
@@ -323,6 +323,82 @@ guard to make the workflow safe to import.
 
 ::: common_workflows.inspect_run
 
+## Task attempts
+
+The [checkpoint recipe](../examples/cookbook/runs/retry.md) changes the
+solver's inputs and commands after exit 75. See the
+[retry settings](../guides/recovery.md#retry-a-failed-task) for limits,
+failure selection and checkpoint fallback.
+
+`attempts(directory, step)` returns a chronological list of dictionaries
+including the current attempt. Each records `number`, `attempt`, `state`,
+`commands`, `exit_code`, `job_id`, `checkpoints` and the absolute `workspace`
+path. Pass an attempt ID to `diagnose(directory, attempt=attempt_id)`.
+To request a single extra attempt after a confirmed failure, call
+`retry(directory, step)` or pass `override=Retry(...)`.
+
+This manual retry changes the solver command after the run has stopped.
+It leaves the original exit code available to `diagnose`.
+
+```python
+from common_workflows import Output, Retry, Task, Workflow, attempts, conduct, diagnose, retry
+
+solve = Task(name="solve", commands=["exit 75"], outputs=[Output(path="answer")])
+failed = conduct(Workflow(name="study", tasks=[solve]))
+assert failed.status == "failed"
+fixed = retry(failed.directory, "study/solve", override=Retry(commands=["echo 42 > answer"]))
+assert fixed.id == failed.id and fixed.status == "succeeded"
+first, second = attempts(fixed.directory, "study/solve")
+assert second["exit_code"] == 0
+report = diagnose(fixed.directory, attempt=first["attempt"])
+assert next(step for step in report.steps if step.address == "study/solve").exit_code == 75
+```
+
+::: common_workflows.Retry
+
+::: common_workflows.RetryOn
+
+::: common_workflows.CheckpointInput
+
+::: common_workflows.attempts
+
+::: common_workflows.retry
+
+## Simulation results
+
+Use the [three-run example](../examples/cookbook/runs/results.md) to
+publish a result and select a parent. `run.results` maps step addresses to
+published IDs. For an existing run, inspect `result_id` and `parent_result_id`
+on each step in `diagnose(directory).steps`.
+
+`LocalResultStore(root).get(result_id)` checks the manifest and returns a
+`SimulationResult`. Use `verify(result_id)` to check all files too. Version 1
+records `id`, `name`, `run_id`, `address`, `attempt`, `parent_id` and `metadata`.
+The `inputs` mapping uses destination paths as keys. The `artifacts` mapping
+uses the names you chose. Each entry has `path`, `kind`, `size_bytes` and
+`sha256`. For directories, the size sums the file sizes and the digest
+covers names and content recursively.
+
+To check a subset without staging files, call
+`store.verify_selected(result_id, inputs=["increment.txt"], artifacts=["checkpoint"])`.
+Supply both lists, using `[]` for an empty selection. The method raises
+on a missing or changed entry. `store.materialize(result_id, destination,
+inputs=["increment.txt"], artifacts=["checkpoint"])` copies those entries
+into a directory without replacing existing files. Both operations belong
+to the `ResultStore` protocol. The runner uses the local implementation.
+
+::: common_workflows.Result
+
+::: common_workflows.Restart
+
+::: common_workflows.SimulationResult
+
+::: common_workflows.Artifact
+
+::: common_workflows.ResultStore
+
+::: common_workflows.LocalResultStore
+
 ## Diagnose and export
 
 Configure standard Python logging before launching the workflow. Use
@@ -362,7 +438,7 @@ on the submission host. See [diagnose](../cli.md#diagnose) for export scope.
 
 ## Control a run
 
-Use `resume` for a paused run, `cancel` to request termination and `reconcile` to inspect interrupted work. The latter returns a list of messages and defaults to a preview. To retry a failed step, use `conduct` with `prior` and `start_at`. See [restart and recovery](../guides/recovery.md).
+Use `resume` for a paused run, `cancel` to request termination and `reconcile` to inspect interrupted work. The latter returns a list of messages and defaults to a preview. To retry a failed task in the same run, use `retry`. To fork a new run, use `conduct` with `prior` and `start_at`. See [restart and recovery](../guides/recovery.md).
 
 ::: common_workflows.resume
 

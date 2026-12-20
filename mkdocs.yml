@@ -80,7 +80,9 @@ nav:
           - Partial success: examples/cookbook/partial.md
       - Run history and recovery:
           - Separate SQLite file: examples/cookbook/runs/database.md
+          - Retry from a checkpoint: examples/cookbook/runs/retry.md
           - Pause and resume: examples/cookbook/restart.md
+          - Continue a simulation from a result ID: examples/cookbook/runs/results.md
           - Fork from a verified result: examples/cookbook/runs/fork.md
   - Guides:
       - Slurm pilot: guides/slurm.md

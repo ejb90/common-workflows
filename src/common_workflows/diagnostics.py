@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from . import accounting, batch
 from .engine import TERMINAL
+from .history import selected_rows
 from .models import Task, Workflow
 from .store import Row, Store, digest, now, rows, run_row
 
@@ -64,6 +65,8 @@ class StepDiagnostic(BaseModel):
     address: str
     occurrence_id: str
     attempt_id: str
+    attempt_number: int = 1
+    checkpoints: dict[str, Row] = Field(default_factory=dict)
     kind: Literal["task", "workflow"]
     backend: str
     state: str
@@ -75,6 +78,8 @@ class StepDiagnostic(BaseModel):
     policy: Row | None = None
     reused: bool
     prior_attempt: str | None = None
+    result_id: str | None = None
+    parent_result_id: str | None = None
     exit_code: int | None
     signal: int | None = None
     wrapper_returncode: int | None = None
@@ -120,13 +125,23 @@ class DiagnosticReport(BaseModel):
         return self._roots[root] / name
 
 
+def _portable_checkpoints(checks: Row) -> dict[str, Row]:
+    # Raw exception text may include absolute paths and text verification rules.
+    return {
+        name: {key: value for key, value in check.items() if key != "detail"}
+        for name, check in checks.items()
+    }
+
+
 def _events(
     db: Store,
+    selected: str | None,
 ) -> tuple[Row, dict[str, Row], list[DiagnosticEvent], dict[str, dict[str, Row]]]:
     observations: dict[str, dict[str, Row]] = defaultdict(dict)
     with db.read() as c:
         run = run_row(c)
         current = rows(c)
+        selected_rows(db, c, current, selected)
         query = "SELECT * FROM events ORDER BY seq"
         if db.diagnostics:
             query = """SELECT e.*,d.previous,d.source,d.attempt,d.data
@@ -142,6 +157,9 @@ def _events(
             timestamp = event["timestamp"]
             if " " in timestamp:
                 timestamp = timestamp.replace(" ", "T") + "Z"
+            evidence = json.loads(event.get("data") or "{}")
+            if "checkpoints" in evidence:
+                evidence["checkpoints"] = _portable_checkpoints(evidence["checkpoints"])
             events.append(
                 DiagnosticEvent(
                     run_id=run["id"],
@@ -152,7 +170,7 @@ def _events(
                     previous=event.get("previous"),
                     state=event["state"],
                     source=event.get("source") or "legacy",
-                    evidence=json.loads(event.get("data") or "{}"),
+                    evidence=evidence,
                 )
             )
     return run, current, events, observations
@@ -216,6 +234,7 @@ def _files(
             if check.producer:
                 check.producer_attempt = current[check.producer]["attempt"]
             getattr(d, role).append(check)
+        getattr(d, role).extend(FileCheck.model_validate(f) for f in facts[len(items) :])
 
 
 def _step(
@@ -226,13 +245,20 @@ def _step(
     observations: dict[str, Row],
 ) -> StepDiagnostic:
     row = current[address]
-    step = db.steps[address]
+    step = (
+        Task.model_validate_json(row["specification"])
+        if row.get("specification")
+        else db.steps[address]
+    )
     assert step.scheduler
     code = row["exit_code"]
     d = StepDiagnostic(
         address=address,
         occurrence_id=row["id"],
+        parent_result_id=step.restart.result if isinstance(step, Task) and step.restart else None,
         attempt_id=row["attempt"],
+        attempt_number=row.get("number", 1),
+        checkpoints=_portable_checkpoints(row.get("checkpoints", {})),
         kind="task" if isinstance(step, Task) else "workflow",
         backend=step.scheduler.backend,
         state=row["state"],
@@ -251,6 +277,10 @@ def _step(
         facts = e.evidence
         if e.state != "observation":
             d.timestamps[e.state] = e.timestamp
+        if e.state == "succeeded" and "result_id" in facts:
+            d.result_id = facts["result_id"]
+        if "previous_attempt" in facts:
+            d.prior_attempt = facts["previous_attempt"]
         if e.source == "fork":
             d.prior_attempt = facts.get("prior_attempt")
         if "phase_seconds" in facts:
@@ -284,6 +314,9 @@ def _step(
     if isinstance(step, Task):
         d.payload_sha256 = digest(batch.render(step))
     d.paths = _paths(step, d, bool(db.shared))
+    if row.get("archived"):
+        root = "shared" if db.shared else "local"
+        d.paths["workspace"] = f"{root}/attempts/{d.attempt_id}/work"
     _files(step, row, current, d, history)
     obs = observations.get("scheduler", {})
     if d.state in batch.IN_FLIGHT:
@@ -365,6 +398,8 @@ def _causes(db: Store, steps: dict[str, StepDiagnostic], status: str) -> None:
             d.reason = "unknown_failure"
         elif d.state == "cancelled":
             d.reason = "cancelled"
+        elif d.state in {"retry", "retrying"}:
+            d.reason = "awaiting_retry"
         elif d.state in {"checking", "verify"}:
             d.reason = "output_verification"
         elif d.state in {"ready", "executable"}:
@@ -378,29 +413,38 @@ def diagnose(
 ) -> DiagnosticReport:
     """Inspect saved evidence. Explicit refresh writes observations only, never transitions."""
     db = Store(directory)
-    if attempt is not None:
-        with db.read() as c:
-            match = c.exec_driver_sql(
-                "SELECT address FROM steps WHERE attempt=?", (attempt,)
-            ).scalar_one_or_none()
-        if not match or (step is not None and step != match):
-            raise ValueError("Unknown attempt or mismatched step")
-        step = match
     if step is not None and step not in db.steps:
         raise ValueError("Expected a full step address")
     if refresh:
+        if attempt is not None:
+            with db.read() as c:
+                match = c.exec_driver_sql(
+                    "SELECT address FROM steps WHERE attempt=?", (attempt,)
+                ).scalar_one_or_none()
+            if not match or (step is not None and match != step):
+                raise ValueError("Refresh requires a current attempt matching the step")
+            step = match
         accounting.refresh(db, step)
-    run, current, events, observations = _events(db)
+    run, current, events, observations = _events(db, attempt)
+    if attempt is not None:
+        match = next((a for a, r in current.items() if r["attempt"] == attempt), None)
+        if not match or (step is not None and step != match):
+            raise ValueError("Unknown attempt or mismatched step")
+        step = match
     snapshot = json.loads(run["snapshot"])
     history: dict[str, list[DiagnosticEvent]] = defaultdict(list)
     for e in events:
-        if e.address:
+        if e.address and e.attempt_id in (None, current[e.address]["attempt"]):
             history[e.address].append(e)
     records = {
         a: _step(db, a, current, history[a], observations[r["attempt"]]) for a, r in current.items()
     }
     for addr, record in records.items():
-        record.requested_wallclock_seconds = snapshot.get("requested_seconds", {}).get(addr)
+        record.requested_wallclock_seconds = (
+            record.request.get("wallclock")
+            if current[addr].get("specification")
+            else snapshot.get("requested_seconds", {}).get(addr)
+        )
     _causes(db, records, run["status"])
     log.debug("Read %s steps and %s events for %s", len(records), len(events), run["id"])
     report = DiagnosticReport(
@@ -416,7 +460,12 @@ def diagnose(
         through_event=events[-1].seq if events else 0,
         counts=dict(Counter(d.state for d in records.values() if d.kind == "task")),
         steps=[records[step]] if step else list(records.values()),
-        events=[e for e in events if not step or e.address == step],
+        events=[
+            e
+            for e in events
+            if (not step or e.address == step)
+            and (attempt is None or e.attempt_id in (None, attempt))
+        ],
     )
     report._roots = {"local": db.directory, "shared": db.shared or db.directory}
     return report
@@ -494,6 +543,14 @@ def render_report(
         if scheduler.get("reason") and d.scheduler_state == "PENDING":
             line += f"  {scheduler['reason']}"
         lines.append(line)
+        if d.attempt_number > 1:
+            lines.append(f"    attempt number  {d.attempt_number}")
+        for name, checkpoint in d.checkpoints.items():
+            lines.append(f"    checkpoint  {name}  {checkpoint['status']}")
+        if d.parent_result_id:
+            lines.append(f"    restart from  {d.parent_result_id}")
+        if d.result_id:
+            lines.append(f"    result  {d.result_id}")
         if d.policy:
             p = d.policy
             lines.append(

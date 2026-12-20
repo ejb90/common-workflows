@@ -28,17 +28,26 @@ def _bind(
     step: Task | Workflow, source: str, target: str, name: str | None = None, depth: int = 0
 ) -> None:
     """Rebase internal inputs on an independent copy of a template."""
-    for index, item in enumerate(step.inputs):
+
+    def rebase(item: Input) -> Input:
         if item.producer and item.producer.startswith(source + "/"):
-            step.inputs[index] = item.model_copy(
-                update={"producer": target + item.producer[len(source) :]}
-            )
+            return item.model_copy(update={"producer": target + item.producer[len(source) :]})
+        return item
+
+    step.inputs[:] = [rebase(item) for item in step.inputs]
+    if isinstance(step, Task) and step.retry and step.retry.inputs:
+        step.retry.inputs[:] = [
+            rebase(item) if isinstance(item, Input) else item for item in step.retry.inputs
+        ]
     if isinstance(step, Task) and name is not None:
         # Trim one directory component per level from the task's absolute Bash PWD.
-        step.commands[:0] = [
+        exports = [
             f"export CW_MODEL_NAME={shlex.quote(name)}",
             'export CW_MODEL_INPUTS="${PWD%' + "/*" * depth + '}/inputs"',
         ]
+        step.commands[:0] = exports
+        if step.retry and step.retry.commands:
+            step.retry.commands[:0] = exports
     for child in step.children:
         levels = len((child.path or Path(child.address_key)).parts)
         _bind(child, source, target, name, depth + levels)

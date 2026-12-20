@@ -55,7 +55,14 @@ def _parse_yaml(text: str, path: Path, *, bind_inputs: bool = True) -> Mapping:
         if isinstance(node, MappingNode) and node.tag == _TAG + "map":
             result: Mapping = {}
             for key_node, child in node.value:
+                # PyYAML treats the YAML 1.2 retry key "on" as a boolean.
                 key = visit(key_node, depth + 1)
+                if (
+                    key is True
+                    and key_node.value == "on"
+                    and (not location or location[-1] == "retry")
+                ):
+                    key = "on"
                 if not isinstance(key, str) or not key:
                     raise ValueError("YAML keys must be non-empty strings")
                 if key in result:
@@ -233,13 +240,16 @@ def _expand(
         elif kind:
             fields.setdefault("name", "root")
 
-        profile = fields.get("scheduler")
-        if isinstance(profile, str):
-            if profile not in schedulers:
-                raise ValueError(f"unknown scheduler {profile!r}")
-            fields["scheduler"] = schedulers[profile]
-        elif profile is not None:
-            fields["scheduler"] = _scheduler(_mapping(profile, "scheduler"))
+        if "retry" in fields:
+            fields["retry"] = dict(_mapping(fields["retry"], "retry"))
+        for options in (fields, fields.get("retry", {})):
+            profile = options.get("scheduler")
+            if isinstance(profile, str):
+                if profile not in schedulers:
+                    raise ValueError(f"unknown scheduler {profile!r}")
+                options["scheduler"] = schedulers[profile]
+            elif profile is not None:
+                options["scheduler"] = _scheduler(_mapping(profile, "scheduler"))
 
         if kind == "parameter_space":
             fields["template"] = build(

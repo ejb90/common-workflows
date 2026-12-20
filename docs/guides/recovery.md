@@ -7,13 +7,104 @@ Start with `uv run common-workflows viz DIRECTORY --table`. Check the run status
 | Situation | Action | Where work continues |
 | --- | --- | --- |
 | A planned pause succeeded | [Resume](#pause-and-resume) | Same run, saved specification |
-| A task failed or you want to change later commands | [Fork](#fork-from-a-step) | New run, selected step and successors |
+| A failed task needs another attempt | [Retry](#retry-a-failed-task) | Same run, fresh task workspace |
+| You want to rerun a step or change later commands | [Fork](#fork-from-a-step) | New run, selected step and successors |
+| A new simulation needs a published checkpoint | [Restart by result ID](../examples/cookbook/runs/results.md) | Independent run with verified copies |
 | The launcher exited unexpectedly | [Reconcile](#recover-an-interrupted-run) | Same run, using recorded evidence |
 | Running work should stop | [Cancel](#cancel-a-run) | The current run closes admission |
 
 For [Slurm jobs](slurm.md), keep the local database and shared workspace separate. Reconcile from the original submission host. The examples below use local Bash.
 
 Keep the run directory and its [SQLite database](../concepts/database.md) on local disk on the same host. Each example below starts independently from the repository root. Use a new directory for each `conduct` command.
+
+## Retry a failed task
+
+Use a retry when the same task can still produce its declared outputs.
+For example, start the solver from a mesh, then read a saved dump on later
+attempts. The [checkpoint example](../examples/cookbook/runs/retry.md)
+demonstrates this switch in Python and YAML.
+
+### Limit automatic attempts
+
+Set `retry` on the task. Omit it to run once. The foreground launcher handles
+local retry delays. For Slurm, continue to reconcile on the submission host.
+
+| Field | Behaviour |
+| --- | --- |
+| `max_attempts` | Total attempts including the first. The default is 1. Set 4 for up to three automatic retries. |
+| `delay` | Seconds before another attempt, zero by default. |
+| `on` | Restrict automatic retries to selected failures. Quote `"on"` in YAML. |
+| `inputs` | Replace the initial inputs, including any result restart, with a list of ordinary inputs and checkpoint references. Use `[]` to stage none. |
+| `commands` | Replace the original Bash command list for retries. |
+| `scheduler` | Use a different allocation on the same backend. |
+| `checkpoint_policy` | `latest_valid` or `previous_attempt`. |
+| `missing_checkpoint` | `fail` or `initial`. |
+
+Without `on`, eligible failures include nonzero command exits, payload
+timeouts and Slurm `FAILED`, `TIMEOUT`, `NODE_FAIL` and `PREEMPTED`.
+An explicit `on` starts with all conditions disabled. Select one or more
+with `exit_codes`, `timeout`, `scheduler_states` or `output_verification`.
+A match on any enabled condition is enough. Use exit codes from 1 to 255.
+In addition to the four default Slurm states, you can explicitly select
+`BOOT_FAIL`, `DEADLINE`, `OUT_OF_MEMORY` or `REVOKED`.
+
+The following policy retries exit 75, a payload timeout or a failed output
+check after a zero exit. It waits ten seconds between attempts.
+
+```yaml
+retry:
+  max_attempts: 3
+  delay: 10
+  "on":
+    exit_codes: [75]
+    timeout: true
+    output_verification: true
+```
+
+A missing receipt or ambiguous submission needs [reconciliation](#recover-an-interrupted-run).
+Check that repeating the commands is safe. A fresh task directory cannot
+reverse changes made to external files or services.
+
+### Select a checkpoint
+
+Declare named `checkpoints` on the task using [output checks](files.md).
+A failed attempt can leave a valid checkpoint. Use checks that detect an
+incomplete dump, such as an exact size or completion marker. In retry
+inputs, supply a `checkpoint` name and a workspace-relative `destination`.
+Include any ordinary inputs the retry still needs. A solver can update
+the staged copy in place. Choose a destination matching the declared
+checkpoint path if later attempts should pick up the updated dump. Use
+`fresh: true` to reject unchanged copies when a new write is required.
+
+All requested checkpoints must come from a single attempt. The default
+`latest_valid` searches backwards for a complete verified set.
+`previous_attempt` restricts the search to the most recent attempt.
+If none is available, the default `missing_checkpoint: fail` prevents a
+launch with partial state. Choose `initial` to fall back to the entire
+initial task definition, including its original inputs and commands.
+
+### Inspect and retry manually
+
+Use [`viz --attempts` and `diagnose --attempt`](../cli.md#retry) to check
+prior work before requesting another attempt. The current task uses its
+normal working directory. Earlier workspaces move to
+`attempts/<id>/work`, with checkpoint copies under
+`attempts/<id>/checkpoints/<name>`. Look under the shared directory for
+Slurm. Use the full attempt ID when inspecting logs or a receipt.
+
+A manual retry requests one more attempt for a confirmed failed task in
+a failed run, even after the automatic limit is exhausted. If this attempt
+fails, the runner waits for another explicit request. A manual override
+replaces the saved retry policy. For example, if you override only the
+commands, the new attempt uses the original task inputs. Include the
+checkpoint inputs in the override to continue from saved progress.
+
+Eligible skipped successors can run after the task succeeds.
+If downstream work already started, [fork](#fork-from-a-step) instead.
+Use a fork for older runs whose databases lack the `attempts` table.
+You can still inspect the recorded attempt in those runs.
+For an independent workflow consuming a successful result, use a
+[result ID](../concepts/restarts.md#simulation-results).
 
 ## Pause and resume
 

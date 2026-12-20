@@ -148,6 +148,15 @@ Repeat the apply step after the samples finish to verify their files and submit 
 
 A successful element requires a Slurm `COMPLETED` observation, an exit receipt containing zero and passing output checks. A failed scheduler state such as `TIMEOUT` fails the element. If accounting is delayed, a job that has left the queue can still be unresolved. Wait and reconcile again.
 
+### Retry a failed element
+
+A [task retry](recovery.md#retry-a-failed-task) uses a fresh attempt ID
+and workspace. Successful siblings keep their results. Use the original
+batch's frozen index map to interpret earlier receipts. A new submission
+gets its own mapping. This is separate from requeuing a job in Slurm.
+Continue to reconcile on the submission host. Unknown submissions must be
+resolved before retrying.
+
 ## Inspect Slurm evidence
 
 ```sh

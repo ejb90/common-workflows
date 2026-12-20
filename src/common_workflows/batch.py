@@ -80,20 +80,21 @@ def _claim(db: Store) -> list[Row]:
         }
         if not ready:
             return []
-        selected = arrays.group(db.steps, list(ready))[0]
+        effective = db.execution(c)
+        selected = arrays.group(effective, list(ready))[0]
         token = "cw-" + uuid4().hex
         for i, a in enumerate(selected):
             update(
                 c, a, "submitting", batch_token=token, array_index=i if len(selected) > 1 else None
             )
-        return [step_row(c, a) for a in selected]
+        return [{**step_row(c, a), "_task": effective[a]} for a in selected]
 
 
 def _prepare(db: Store, batch: list[Row]) -> Path:
     assert db.shared
     entries = []
     for row in batch:
-        step = db.steps[row["address"]]
+        step = row.get("_task", db.steps[row["address"]])
         assert isinstance(step, Task) and step.path
         entries.append((row["address"], row["attempt"], db.workspace / step.path, render(step)))
     return arrays.write_batch(db.shared, batch[0]["batch_token"], entries)
@@ -120,7 +121,7 @@ def dispatch(db: Store) -> bool:
     if not batch:
         return False
     first = batch[0]
-    profile = db.steps[first["address"]].scheduler
+    profile = first["_task"].scheduler
     assert isinstance(profile, SlurmScheduler)
     try:
         script = _prepare(db, batch)
@@ -290,7 +291,11 @@ def inspect_batch(
             continue
         with db.write() as c:
             latest = step_row(c, a)
-            if latest["state"] != r["state"] or latest["job_id"] != job:
+            if (
+                latest["attempt"] != attempt
+                or latest["state"] != r["state"]
+                or latest["job_id"] != job
+            ):
                 continue
             observe(c, r, "scheduler", facts, at)
             if state in {"verify", "failed"}:

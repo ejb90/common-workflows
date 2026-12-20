@@ -6,7 +6,13 @@ from .models import Task, Workflow
 
 type Steps = dict[str, Task | Workflow]
 TERMINAL = {"succeeded", "failed", "skipped", "cancelled"}
-PENDING = {"ready": "staging", "executable": "submitting", "verify": "checking"}
+PENDING = {
+    "assess": "assessing",
+    "retry": "retrying",
+    "ready": "staging",
+    "executable": "submitting",
+    "verify": "checking",
+}
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,8 @@ def advance(
                 "running",
                 "staging",
                 "checking",
+                "assessing",
+                "retrying",
             }:
                 states[a] = "cancelled"
         return Decision(

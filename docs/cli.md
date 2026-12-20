@@ -34,6 +34,7 @@ common-workflows conduct examples/local.yaml --directory runs/demo --jobs 2 --st
 | `--shared-directory PATH` | Required for Slurm. Create a new shared workspace outside the local SQLite run directory. |
 | `--jobs N` | Allow up to N concurrent local actions. The default is 4 and the minimum is 1. |
 | `--dry-run` | Print JSON with the resolved workflow, origins, warnings and scripts. Check requested boundaries and reuse evidence without creating a run or launching commands. |
+| `--dry-run --compact` | Show a short submission preview with task addresses, local or Slurm execution and possible arrays. Requires `--dry-run`. |
 | `--stop-after ADDRESS` | Pause after this step or subtree succeeds, before releasing successors. |
 | `--prior PATH` and `--start-at ADDRESS` | Fork a previous run into a fresh directory and execute from the selected step. Supply both options together. |
 
@@ -46,6 +47,36 @@ or paused run returns exit code zero. A [Slurm handoff](guides/slurm.md) also
 returns zero with status `running`. Run `reconcile DIRECTORY --apply` on the
 submission host after jobs finish. A failed run returns a nonzero exit code. Inspect individual steps too if your success
 policy allows some failures.
+
+When a task [publishes a simulation result](concepts/restarts.md#simulation-results),
+`conduct` prints its address and result ID. Use that ID in the next task’s
+`restart.result` field. See the [three-run example](examples/cookbook/runs/results.md).
+
+### Preview submissions
+
+Check which tasks could share a Slurm array without contacting a scheduler.
+
+```sh
+common-workflows conduct examples/slurm.yaml --dry-run --compact
+```
+
+```text
+Submission preview (dry run, nothing submitted)
+study  serial
+study/samples  parallel (limit 3)
+study/samples/first  Slurm short  array 1[0]
+study/samples/second  Slurm short  array 1[1]
+study/samples/third  Slurm short  array 1[2]
+study/total  Slurm short  single job
+Slurm array 1 candidate  --array=0-2%2
+```
+
+The three samples are parallel siblings with the same resource request.
+The candidate uses indices 0–2. The `%2` limits that array to two concurrent
+tasks even though the group allows three. The reduction runs separately
+after the samples finish. Actual array membership
+depends on which tasks are ready together at submission time. Omit `--compact`
+to inspect the full JSON, including scripts and scheduler arguments.
 
 ### Preview a parameter grid
 
@@ -189,6 +220,140 @@ events or `--json` for automation. The JSON report includes `status`, a
 `steps` mapping keyed by address and an `events` list. A task's attempt ID
 locates its logs under `attempts/ATTEMPT/stdout` and `attempts/ATTEMPT/stderr`
 inside the run directory.
+
+Use `viz DIRECTORY --attempts` to inspect prior attempts alongside the
+current attempt. Pass an earlier ID to `diagnose DIRECTORY --attempt ID`
+to inspect that attempt's evidence before a [manual retry](#retry).
+
+### Select columns and filter steps
+
+In the paused run from [conduct](#conduct), list the two successful tasks
+and the waiting reduction. The filter uses `state` even though the table
+only shows addresses and exit codes.
+
+```sh
+common-workflows viz runs/demo --table --columns address,exit \
+  --filter '(state = succeeded AND exit = 0) OR state = waiting'
+```
+
+```text
+         Run paused
+┏━━━━━━━━━━━━━━━━━━━━┳━━━━━━┓
+┃ Address            ┃ Exit ┃
+┡━━━━━━━━━━━━━━━━━━━━╇━━━━━━┩
+│ demo/squares/left  │ 0    │
+│ demo/squares/right │ 0    │
+│ demo/total         │ —    │
+└────────────────────┴──────┘
+```
+
+The reduction has no exit code yet. To see where the left calculation ran,
+switch to a tree and select a different set of columns.
+
+```sh
+common-workflows viz runs/demo --columns name,state,exit \
+  --filter 'address contains "/squares/" AND name excludes right'
+```
+
+```text
+1d156275454740fb9c4e7845f770a99c  paused
+└── [context] demo  active  —
+    └── [context] squares  succeeded  —
+        └── left  succeeded  0
+```
+
+The run ID varies. The tree marks nonmatching parents with `[context]` so you
+can trace each match back to the root. If you omit both `name` and `address`,
+these parents still show their names. The table only lists matches.
+Filtering also hides the run-wide problem summary. Use `diagnose` for the
+full failure report.
+
+Use a comma-separated list in display order. Unknown or repeated columns
+are errors. Both views accept the same fields.
+
+| Column | Value |
+| --- | --- |
+| `address` | Full step path, including the root workflow |
+| `name` | Last component of the address |
+| `state` | Saved workflow or task state |
+| `exit` | Command exit code as text |
+| `attempt` | Attempt ID |
+| `job_id` | Slurm job identifier |
+| `scheduler_state` | Recorded scheduler state |
+| `detail` | Diagnostic detail or reuse marker |
+
+Use `=` and `!=` for exact comparisons, and `contains` and `excludes` for
+substring tests. Values are case-sensitive. Double-quote values containing
+whitespace, parentheses, `=`, `!` or either quote character. Use JSON escapes
+inside double quotes. For example, try `--filter 'detail contains "missing output"'`.
+Keywords are case-insensitive. `NOT` binds first, then `AND`, then `OR`.
+Use parentheses to change the order. Parentheses and `NOT` can nest up to
+64 levels in total.
+
+A missing value appears as `—` in selected columns and fails every comparison,
+including `!=` and `excludes`. For example, `exit != 0` finds recorded nonzero
+exits. `NOT (exit = 0)` also includes steps without an exit code.
+
+### Save a view
+
+Save this as `view.toml` to show successful steps by name and state.
+
+```toml
+[viz]
+columns = ["name", "state"]
+filter = "state = succeeded"
+```
+
+```sh
+common-workflows viz runs/demo --config view.toml
+COMMON_WORKFLOWS_VIZ_COLUMNS=address,exit common-workflows viz runs/demo --config view.toml --table
+```
+
+The second command keeps the file's filter and changes the columns.
+For each setting independently, an explicit `--columns` or `--filter` wins,
+followed by `COMMON_WORKFLOWS_VIZ_COLUMNS` or `COMMON_WORKFLOWS_VIZ_FILTER`,
+then the file passed to `--config`, then the standard view. Environment
+variables use the same syntax as the corresponding command options.
+
+`--json` and `--timeline` ignore these environment variables and reject
+explicit `--config`, `--columns` or `--filter` options.
+
+## retry
+
+Inspect a failed run before requesting one more attempt. Substitute the
+failed task's full address and the attempt ID shown by `viz`.
+
+```sh
+common-workflows viz runs/failed --attempts
+common-workflows diagnose runs/failed --attempt ATTEMPT_ID
+common-workflows retry runs/failed study/solve
+```
+
+The last command uses the task's saved retry settings, or its original
+settings if it has no retry policy. It can release skipped successors.
+For Slurm this can submit new jobs. See [retry eligibility and checkpoint
+selection](guides/recovery.md#retry-a-failed-task).
+
+To supply your own retry settings, save a YAML mapping in `override.yaml`.
+Put retry fields directly at the top level. This example assumes the
+failed task declared a checkpoint called `progress`.
+
+```yaml
+inputs:
+  - checkpoint: progress
+    destination: seed
+commands:
+  - read -r n < seed
+  - echo "$((n + 2))" > answer
+```
+
+Use this command **instead of** the retry above. Run only trusted overrides.
+Relative external input paths in the override resolve from the invocation
+directory.
+
+```sh
+common-workflows retry runs/failed study/solve --override override.yaml
+```
 
 ## resume
 
