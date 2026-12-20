@@ -5,7 +5,12 @@
 Python and [YAML](examples/suite.yaml) can run a parallel suite with a
 configurable SQLite location. The [CLI](docs/cli.md#select-models) can filter
 models and preview selections before launch. The [Examples](docs/examples/cookbook.md)
-section has 17 recipes, including six for suites.
+section has 18 recipes, including six for suites.
+
+**Parametrisation** — [Phases 1–3](#parametrisation-and-parameter-spaces)
+are complete. Define a static grid in [Python or YAML](docs/examples/cookbook/grid.md),
+apply YAML overrides and preview the resulting combinations. Manifest-driven
+axes remain deferred to phase 4.
 
 **Project gates** — Gate 4 covers runtime expansion and remains deferred, as
 does PostgreSQL. Gate 5 has passed simulated and isolated single-node Slurm
@@ -177,7 +182,7 @@ Run staging and verification that require filesystem access as recorded actions 
 
 ### YAML composition
 
-Use a safe YAML loader with duplicate-key rejection and Pydantic v2 models shared with Python. Accept named schedulers, tasks, workflows and suites with one workflow or suite root. Resolve references after merging files in CLI order. Require a backend in the profile or a site default so a resource request cannot silently run on the login host.
+Use a safe YAML loader with duplicate-key rejection and Pydantic v2 models shared with Python. Accept named schedulers, tasks, workflows and suites with one workflow, suite or parameter space root. Resolve references after merging files in CLI order. Require a backend in the profile or a site default so a resource request cannot silently run on the login host.
 
 - Merge mappings recursively. Later scalar values win. Replace entire lists, including commands and child order. Reject incompatible types and ambiguous nulls. Use an explicit removal operation for inherited optional keys.
 - Resolve source paths relative to the declaring file, preserving file and key provenance through overrides. Show the effective specification and origins in dry-run output.
@@ -237,7 +242,7 @@ Provide a one-shot reconcile command with preview and apply modes. If compute no
 
 ## Dynamic work and restart
 
-The implemented [static suite](#static-suites-and-database-configuration) discovers models before launch. **Dynamic suites** would expand a template from a manifest produced during a run. **Parametrisation** generates records from a grid or a seeded sampling strategy and binds typed values to input, command argument and resource fields. Persist the realised samples and quote substituted arguments. **Iterator** admits one iteration at a time, records the result and stopping decision, then stops or creates the next child. Require a positive maximum and a declared outcome on exhaustion, defaulting to failure if convergence was required.
+The implemented [static suite](#static-suites-and-database-configuration) discovers models before launch. **Dynamic suites** would expand a template from a manifest produced during a run. **Parametrisation** binds typed choices from static grids to inputs, command arguments and resources. Seeded sampling remains planned. **Iterator** admits one iteration at a time, records the result and stopping decision, then stops or creates the next child. Require a positive maximum and a declared outcome on exhaustion, defaulting to failure if convergence was required.
 
 The proposed Gate 4 protocol for a discovery task followed by a dynamic suite is below.
 
@@ -250,6 +255,187 @@ The proposed Gate 4 protocol for a discovery task followed by a dynamic suite is
 **Starting and stopping at a step.** Select a prior run and an unambiguous occurrence address. Fork a new run with a provenance link. Reuse only successful prerequisites whose resolved definitions, inputs and artifacts still match. Revalidate outputs and reject missing evidence with a list of prerequisites to rerun. Regenerate downstream expansions when their producer changes. Never edit the historical run.
 
 For a stop-after boundary, finish the selected subtree and pause before releasing successors. In parallel groups select the whole group as the boundary or reject an ambiguous partial selection. Resume from the saved state after checking compatibility. Distinguish a deliberate pause from cancellation and from retrying a failed attempt.
+
+### Parametrisation and parameter spaces
+
+**Implemented in Python.** Use
+`Parametrisation(values=[1, 2, 3]).expand(task, name="seed")`
+to produce three ordinary tasks for a workflow. Each task
+exports `CW_PARAM_SEED` and has its own key and workspace. Keyed records
+can bind several fields together, such as an input source and CPU count.
+The workflow snapshot contains the expanded tasks and their shell exports.
+
+Use [`ParameterSpace`](docs/reference/index.md#run-a-parameter-grid) for a
+fixed grid. Each combination has a one-based key (`case-1`, `case-2`, …).
+The snapshot keeps ordered axis names and typed choices per combination.
+When the template is a workflow, use relative step keys to target a field,
+for example `{"prepare/solve:inputs.0.source": "mesh"}`.
+
+**Planned.** Use the same expansion rules
+when a preceding step supplies values during mediation. Seeded sampling and
+iterative stopping are separate work.
+
+#### Two public concepts
+
+- A **`Parametrisation`** describes one named axis of variation. It supplies
+  an ordered sequence of typed choices and binds each choice to one or more
+  fields of a step. Applied alone to a task, N choices produce N tasks.
+  Keep related changes together in one choice, for example a mesh file and
+  its matching resource request. This avoids pairing a file with the wrong
+  request.
+- A **`ParameterSpace`** extends `Workflow`. It owns one template (`Task` or
+  `Workflow`) and M parametrisations. Each direct child is an independent
+  copy of the template with one choice from every axis. A one-axis space
+  is the simple N-task case. A workflow template keeps its internal order,
+  dependencies and file contracts for each combination.
+
+Use the Cartesian product in declared axis order, with the last axis varying
+fastest. For meshes `[coarse, fine]` and seeds `[1, 2, 3]`, the six children
+are `(coarse, 1)`, `(coarse, 2)`, `(coarse, 3)`, `(fine, 1)`, `(fine, 2)`
+and `(fine, 3)`. A downstream reduction can read the saved mapping from
+child addresses to choices and outcomes regardless of completion order.
+
+#### Python API, CLI and YAML overrides
+
+Define a space in Python and pass it to `conduct(workflow)`. The CLI
+can also load this definition from `study.py`.
+
+```python
+from common_workflows import ParameterSpace, Parametrisation, Task
+
+workflow = ParameterSpace(
+    name="study",
+    template=Task(
+        name="solve",
+        commands=['solve --mesh "$CW_PARAM_MESH" --seed "$CW_PARAM_SEED"'],
+    ),
+    axes={
+        "mesh": Parametrisation(values=["coarse", "fine"]),
+        "seed": Parametrisation(values=[1, 2, 3]),
+    },
+    max_parallel=2,
+)
+```
+
+The equivalent `study.yaml` uses the same field names. The loader accepts a
+`parameter_space:` root, a nested space in `tasks` and named task or workflow
+references for the template. Require exactly one root after merging.
+
+```yaml
+parameter_space:
+  name: study
+  template:
+    name: solve
+    commands: ['solve --mesh "$CW_PARAM_MESH" --seed "$CW_PARAM_SEED"']
+  axes:
+    mesh: {values: [coarse, fine]}
+    seed: {values: [1, 2, 3]}
+  max_parallel: 2
+```
+
+Use a second layer, `short.yaml`, to reduce the grid to two children.
+Override axes by name so changing the seed list preserves the mesh choices.
+
+```yaml
+parameter_space:
+  axes:
+    seed: {values: [42]}
+```
+
+Use `conduct` for either base definition. Both previews below
+produce the same ordered combinations and resolved steps.
+
+```sh
+common-workflows conduct --python study.py:workflow --spec short.yaml --dry-run
+common-workflows conduct --spec study.yaml --spec short.yaml --dry-run
+common-workflows conduct --python study.py:workflow --spec short.yaml --directory runs/short
+```
+
+- Load a trusted Python definition once on the submission host. Importing
+  Python can execute user code, including during preview. Keep launch calls
+  behind a main guard. Callbacks and resume use the saved definition.
+- Apply YAML layers left to right to the unexpanded definition. Merge mappings,
+  replace lists, retain the original position of overridden axes and append new
+  axes in declaration order. Track field origins and resolve external paths
+  relative to their declaring layer. Validate the merged definition before
+  expanding. Reject unknown targets and incompatible overrides.
+- Include axis sources, counts, ordered choices, addresses and expanded steps
+  in dry-run JSON. Phase 4 will add pending axes with their producers
+  and bounds. Never run a producer, create a run or contact Slurm to preview.
+
+#### Binding and expansion rules
+
+1. Start with scalar lists. Allow keyed records for correlated fields, with
+   explicit bindings from record fields to template-relative step and field
+   names. Support input sources and destinations, workspace paths, output
+   paths, command arguments and scheduler resources. Keep values typed until
+   validation. Export scalar choices as safely quoted `CW_PARAM_*` variables.
+   Never evaluate values as shell code or Python expressions.
+2. Reject missing bindings, conflicting writes to a field, duplicate choice
+   keys and environment name collisions. Validate concrete paths, producer
+   references, resources and outputs using ordinary workflow rules. Give each
+   combination a stable key and isolated workspace. Rebase internal producers
+   within each copy and retain the full ordered choice record in the snapshot.
+3. Require at least one axis. Compute the product of axis lengths before
+   allocating children. Include template descendants and surrounding steps in
+   the 10,000-step and 32-level limits. Reject empty axes by default. Report
+   the offending dimensions and remaining budget before any child starts.
+4. Default to parallel execution, all children required and continue on failure,
+   as for `Suite`. Apply `max_parallel` to combinations. Reuse normal joins,
+   cancellation, pause and recovery. Slurm array eligibility depends on the
+   resolved sibling tasks and their profiles.
+
+#### Run-time and mediation-time values
+
+At launch, freeze all known axes after applying overrides. For values that
+depend on earlier work, allow an axis to specify a manifest source instead
+of `values`. For example, a serial predecessor `study/discover` could publish
+`seeds.json` as a required output for the following space.
+
+```yaml
+seed:
+  from_output: {producer: study/discover, path: seeds.json}
+  max_choices: 100
+```
+
+Use a versioned data format such as `{"version": 1, "values": [7, 11]}`.
+Allow several axes to come from verified outputs, including all axes of a
+space. Keep the template and allowed bindings fixed in the submitted spec.
+The manifest supplies data only. A static mesh axis of length two combined
+with this manifest yields four children.
+
+Follow the Gate 4 protocol above. Wait for every required producer to succeed.
+Read and validate manifests outside write transactions. Persist the exact
+choices, digests and producer attempts against the space occurrence before
+admitting children. Seal the full product before releasing any work. Duplicate
+callbacks and interrupted expansion must converge on the same children.
+Resume from the snapshot. A fork that changes a producer or an axis must
+recompute affected combinations and recheck prerequisites.
+
+#### Delivery and acceptance
+
+- [x] **Single axis.** [Expand a task in Python](docs/reference/index.md#expand-a-task-with-parameters).
+  The [18 regression cases](tests/test_parametrisation.py) cover one and many
+  choices, correlated file and resource bindings, Bash quoting, invalid types,
+  unsafe paths and template immutability. A fresh wheel ran two local cases,
+  paused and resumed to combine their outputs. Slurm resource checks were offline.
+- [x] **Static spaces.** The [13 grid cases](tests/test_parameter_space.py)
+  cover 2 × 3 order, nested dependencies, collisions, empty and excessive
+  grids, invalid combinations and snapshot recovery. Local Bash ran the grid
+  and simulated Slurm verified admission limits and out-of-order array
+  completion. A fresh wheel paused after six two-task workflows and resumed
+  to consume the fourth case's output using the saved selection.
+- [x] **Interfaces.** The [12 interface cases](tests/test_parameter_spec.py)
+  compare Python and YAML trees, both previews and local runs with layered
+  overrides. They check axis provenance, relative input paths, nested grids,
+  invalid definitions and offline Slurm preview without run artifacts.
+  Nox passed with 409 tests and two skips each on Python 3.12 and 3.13,
+  and 411 passes on Python 3.14. Ruff, mypy and strict MkDocs passed.
+  A fresh wheel produced identical workflows from both bundled previews
+  and ran the two-case override with the packaged SQLite migrations.
+- [ ] **Deferred spaces.** Verify mixed and fully manifest-driven grids,
+  missing or malformed outputs, changed digests, duplicate callbacks, crashes
+  before sealing, cancellation, resume, forks and downstream reductions.
 
 ## Scheduler and operator interfaces
 
@@ -285,7 +471,7 @@ The current store uses step states as durable actions. It commits claims before 
 | 1 | Python 3.12–3.14 packaging, typed models, validation and a pure transition engine. | Run pytest on 3.12, 3.13 and 3.14. Cover nested serial and parallel groups, every policy combination and invalid definitions. Use Hypothesis to permute events and check invariants. |
 | 2 | Local Bash, SQLite, file checks, conduct, mediate, viz and recovery. | Run real shell tasks in temporary directories. Race concurrent processes, duplicate callbacks and interrupt dispatch before and after commit. Verify one successor action and preserved exit evidence. |
 | 3 | YAML composition, snapshots, pause, fork and restart. | Equivalent Python and YAML inputs produce equivalent resolved trees. Test override provenance, conflicting paths, changed inputs, stale outputs and ambiguous addresses. |
-| 4 (deferred) | Dynamic suites, parametrisation, iteration and manifest-driven expansion. | Exercise zero, one, many, invalid and excessive counts, interrupted expansion, deterministic sampling and convergence limits. |
+| 4 (deferred) | Dynamic suites, manifest-driven parameter spaces and iteration. | Exercise zero, one, many, invalid and excessive counts, interrupted expansion, deterministic sampling and convergence limits. |
 | 5 | Submission-host SQLite, Slurm, site preflight and static arrays. | Simulate scheduler faults, then verify submission, cancellation, timeouts, accounting delays and array mapping on a real test partition before claiming cluster support. |
 
 Static suites expand before execution. Slurm arrays group eligible siblings in the resolved tree. Gate 4 concerns work discovered during execution.
@@ -556,4 +742,4 @@ These services share a container filesystem and use process groups with cgroups 
 ## Deferred delivery
 
 - [ ] PostgreSQL and multi-host database writers remain outside this iteration. Run the same persistence tests against both databases when this work resumes.
-- [ ] Gate 4: implement dynamic suites, parametrisation, iteration and manifest-driven expansion. Verify zero, one, many, invalid and excessive counts, interrupted expansion, deterministic sampling and convergence limits. Static Slurm arrays remain separate from dynamic expansion.
+- [ ] Gate 4: implement dynamic suites, manifest-driven parameter spaces and iteration. Verify zero, one, many, invalid and excessive counts, interrupted expansion, deterministic sampling and convergence limits. Static Slurm arrays remain separate from dynamic expansion.

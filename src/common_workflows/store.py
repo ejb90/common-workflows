@@ -55,11 +55,13 @@ def snapshot(workflow: Workflow, origins: Mapping[str, str], steps: Steps) -> st
             collect(child, address + "/", inherited)
 
     suites: dict[str, Any] = {}
-    workflow = _definition(workflow, suites)
+    parameter_spaces: dict[str, Any] = {}
+    workflow = _definition(workflow, suites, parameter_spaces)
     collect(workflow, "", None)
     return json.dumps(
         {
             **({"suites": suites} if suites else {}),
+            **({"parameter_spaces": parameter_spaces} if parameter_spaces else {}),
             "requested_seconds": requested,
             "python": platform.python_version(),
             "version": 1,

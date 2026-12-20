@@ -16,6 +16,7 @@ from .models import (
     Workflow,
     resolve,
 )
+from .parameter_space import ParameterSpace
 from .suite import Suite
 
 type Mapping = dict[str, Any]
@@ -44,7 +45,9 @@ def _parse_yaml(text: str, path: Path, *, bind_inputs: bool = True) -> Mapping:
     loader = yaml.SafeLoader(text)
     remaining = 200_000
 
-    def visit(node: Node, depth: int) -> Any:
+    def visit(
+        node: Node, depth: int, location: tuple[str, ...] = (), rebase: bool = bind_inputs
+    ) -> Any:
         nonlocal remaining
         remaining -= 1
         if remaining < 0 or depth > 2 * MAX_DEPTH + 10:
@@ -57,11 +60,12 @@ def _parse_yaml(text: str, path: Path, *, bind_inputs: bool = True) -> Mapping:
                     raise ValueError("YAML keys must be non-empty strings")
                 if key in result:
                     raise ValueError(f"duplicate YAML key {key!r} at {key_node.start_mark}")
-                result[key] = visit(child, depth + 1)
+                axis_values = key == "values" and location[-2:-1] == ("axes",)
+                result[key] = visit(child, depth + 1, (*location, key), rebase and not axis_values)
             # Lists are replaced as a whole. Bind sources in this layer, even
             # for inline steps nested inside an enclosing workflow's task list.
             inputs = result.get("inputs")
-            if bind_inputs and isinstance(inputs, list):
+            if rebase and isinstance(inputs, list):
                 for item in inputs:
                     if (
                         isinstance(item, dict)
@@ -71,7 +75,7 @@ def _parse_yaml(text: str, path: Path, *, bind_inputs: bool = True) -> Mapping:
                         if not item["source"].strip():
                             raise ValueError("input source cannot be empty")
                         item["source"] = str(path.parent / item["source"])
-            if bind_inputs:
+            if rebase:
                 directories = result.get("directories")
                 if isinstance(directories, list):
                     for index, directory in enumerate(directories):
@@ -81,7 +85,7 @@ def _parse_yaml(text: str, path: Path, *, bind_inputs: bool = True) -> Mapping:
                             directories[index] = str(path.parent / directory)
             return result
         if isinstance(node, SequenceNode) and node.tag == _TAG + "seq":
-            return [visit(child, depth + 1) for child in node.value]
+            return [visit(child, depth + 1, location, rebase) for child in node.value]
         if isinstance(node, ScalarNode) and node.tag in {
             _TAG + t for t in ("str", "bool", "int", "float")
         }:
@@ -97,6 +101,10 @@ def _parse_yaml(text: str, path: Path, *, bind_inputs: bool = True) -> Mapping:
         loader.dispose()
 
 
+def _origin_key(keys: tuple[str, ...]) -> str:
+    return ".".join(part.replace(".", r"\.") for part in keys)
+
+
 def _merge(
     target: Mapping,
     layer: Mapping,
@@ -106,7 +114,7 @@ def _merge(
 ) -> None:
     for key, value in layer.items():
         keys = (*prefix, key)
-        location = ".".join(part.replace(".", r"\.") for part in keys)
+        location = _origin_key(keys)
         if isinstance(value, dict) and "$remove" in value:
             if len(value) != 1 or value["$remove"] is not True or key not in target:
                 raise ValueError(f"invalid removal at {location}")
@@ -123,7 +131,7 @@ def _merge(
             _merge(target.setdefault(key, {}), value, origins, path, keys)
         else:
             match keys:
-                case ("workflow" | "suite", "database", "path") | (
+                case ("workflow" | "suite" | "parameter_space", "database", "path") | (
                     "workflows" | "suites",
                     _,
                     "database",
@@ -145,8 +153,14 @@ def _scheduler(data: Mapping) -> Scheduler:
     return BashScheduler.model_validate(data)
 
 
-def _expand(data: Mapping, suite_filters: SuiteFilters | None) -> Workflow:
-    unknown = data.keys() - {"schedulers", "tasks", "workflows", "suites", "workflow", "suite"}
+def _expand(
+    data: Mapping,
+    suite_filters: SuiteFilters | None,
+    origins: dict[str, str],
+    python_path: Path | None,
+) -> Workflow:
+    root_keys = {"workflow", "suite", "parameter_space"}
+    unknown = data.keys() - ({"schedulers", "tasks", "workflows", "suites"} | root_keys)
     if unknown:
         raise ValueError(f"unknown sections: {sorted(unknown)}")
     schedulers = {
@@ -158,9 +172,11 @@ def _expand(data: Mapping, suite_filters: SuiteFilters | None) -> Workflow:
     suites = _mapping(data.get("suites", {}), "suites")
     if overlap := (tasks.keys() & groups.keys()) | ((tasks.keys() | groups.keys()) & suites.keys()):
         raise ValueError(f"ambiguous references: {sorted(overlap)}")
-    roots = data.keys() & {"workflow", "suite"}
+    roots = data.keys() & root_keys
     if len(roots) != 1:
-        raise ValueError("specification requires exactly one workflow or suite root")
+        raise ValueError(
+            "specification requires exactly one workflow, suite or parameter_space root"
+        )
     root = roots.pop()
     templates = tasks | groups | suites
     visited: set[str] = set()
@@ -172,16 +188,21 @@ def _expand(data: Mapping, suite_filters: SuiteFilters | None) -> Workflow:
         stack: tuple[str, ...] = (),
         depth: int = 1,
         *,
-        kind: Literal["workflow", "suite"] | None = None,
+        kind: Literal["workflow", "suite", "parameter_space"] | None = None,
+        location: tuple[str, ...] = (),
     ) -> Task | Workflow:
         nonlocal has_suite, remaining
         if isinstance(raw, str):
             raw = {"ref": raw}
         fields = dict(_mapping(raw, "step"))
-        if kind is None and "suite" in fields:
-            if fields.keys() != {"suite"}:
-                raise ValueError("suite wrapper must contain only suite")
-            return build(fields["suite"], stack, depth, kind="suite")
+        if kind is None:
+            for wrapper in ("suite", "parameter_space"):
+                if wrapper in fields:
+                    if fields.keys() != {wrapper}:
+                        raise ValueError(f"{wrapper} wrapper must contain only {wrapper}")
+                    return build(
+                        fields[wrapper], stack, depth, kind=wrapper, location=(*location, wrapper)
+                    )
         remaining -= 1
         if remaining < 0 or depth > MAX_DEPTH:
             raise ValueError("workflow expansion limit exceeded")
@@ -189,6 +210,8 @@ def _expand(data: Mapping, suite_filters: SuiteFilters | None) -> Workflow:
         workflow = kind == "workflow" or "tasks" in fields
         suite = kind == "suite"
         if "ref" in fields:
+            if kind == "parameter_space":
+                raise ValueError("parameter_space requires an inline definition")
             ref = fields.pop("ref")
             if fields.keys() - {"key"}:
                 raise ValueError("only key can override a step reference")
@@ -201,6 +224,8 @@ def _expand(data: Mapping, suite_filters: SuiteFilters | None) -> Workflow:
             fields = {"name": ref, **_mapping(templates[ref], ref), **fields}
             workflow = ref in groups
             suite = ref in suites
+            section = "workflows" if workflow else "suites" if suite else "tasks"
+            location = (section, ref)
             if kind == "workflow" and not workflow:
                 raise ValueError("expected a workflow reference")
             if kind == "suite" and not suite:
@@ -216,9 +241,30 @@ def _expand(data: Mapping, suite_filters: SuiteFilters | None) -> Workflow:
         elif profile is not None:
             fields["scheduler"] = _scheduler(_mapping(profile, "scheduler"))
 
+        if kind == "parameter_space":
+            fields["template"] = build(
+                fields.get("template"), stack, depth + 1, location=(*location, "template")
+            )
+            space = ParameterSpace.model_validate(fields)
+            for name in space.axes:
+                keys = (*location, "axes", name, "values")
+                # Inline steps belong to their containing replacement list.
+                for length in range(len(keys), 0, -1):
+                    if source := origins.get(_origin_key(keys[:length])):
+                        space._axis_sources[name] = source
+                        if Path(source) != python_path:
+                            space._axis_directories[name] = Path(source).parent
+                        break
+            return space
         if suite:
             has_suite = True
-            template = build(fields.get("workflow"), stack, depth + 1, kind="workflow")
+            template = build(
+                fields.get("workflow"),
+                stack,
+                depth + 1,
+                kind="workflow",
+                location=(*location, "workflow"),
+            )
             fields.update(suite_filters or {})
             fields["workflow"] = template
             return Suite.model_validate(fields)
@@ -226,11 +272,21 @@ def _expand(data: Mapping, suite_filters: SuiteFilters | None) -> Workflow:
             children = fields.get("tasks")
             if not isinstance(children, list):
                 raise ValueError("workflow.tasks must be a list")
-            fields["tasks"] = [build(child, stack, depth + 1) for child in children]
+            fields["tasks"] = [
+                build(child, stack, depth + 1, location=(*location, "tasks", str(index)))
+                for index, child in enumerate(children)
+            ]
             return Workflow.model_validate(fields)
         return Task.model_validate(fields)
 
-    result = build(data[root], kind="suite" if root == "suite" else "workflow")
+    root_kind: Literal["workflow", "suite", "parameter_space"] = (
+        "suite"
+        if root == "suite"
+        else "parameter_space"
+        if root == "parameter_space"
+        else "workflow"
+    )
+    result = build(data[root], kind=root_kind, location=(root,))
     assert isinstance(result, Workflow)
     if suite_filters is not None and not has_suite:
         raise ValueError("model selection options require a suite")
@@ -247,22 +303,28 @@ def _expand(data: Mapping, suite_filters: SuiteFilters | None) -> Workflow:
 
 
 def load_spec(
-    *paths: Path, suite_filters: SuiteFilters | None = None
+    *paths: Path, suite_filters: SuiteFilters | None = None, python: str | None = None
 ) -> tuple[Workflow, dict[str, str]]:
-    """Overlay YAML layers, returning the workflow and field origins.
+    """Overlay YAML layers on an optional Python definition and return field origins.
 
     Supplying suite_filters requires a reachable suite. The given fields replace
     their YAML counterparts before any model discovery, and an empty mapping
     requires a suite while retaining every YAML filter.
     """
-    if not paths:
+    if not paths and python is None:
         raise ValueError("at least one YAML file is required")
     data: Mapping = {}
     origins: dict[str, str] = {}
+    python_path = None
+    if python is not None:
+        from .python_spec import python_layer
+
+        python_path, layer = python_layer(python)
+        _merge(data, layer, origins, python_path)
     for path in paths:
         path = Path(path).resolve()
         try:
             _merge(data, _read(path), origins, path)
         except (OSError, yaml.YAMLError, ValueError, RecursionError, LookupError) as exc:
             raise ValueError(f"{path}: {exc}") from exc
-    return _expand(data, suite_filters), origins
+    return _expand(data, suite_filters, origins, python_path), origins

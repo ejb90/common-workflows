@@ -155,8 +155,8 @@ the expected files. Those checks happen during execution.
 
 ## Run a model suite
 
-Choose exactly one root after merging the layers, either `workflow:` or
-`suite:`. In `examples/suite.yaml`, the suite runs the named `simulation`
+Choose exactly one root after merging the layers. The root can be
+`workflow:`, `suite:` or `parameter_space:`. In `examples/suite.yaml`, the suite runs the named `simulation`
 workflow once per model. The search path `models` is relative to the file
 that declares `directories`, so it points to `examples/models` even when
 another layer changes the filters.
@@ -176,3 +176,44 @@ You can also [define the template inline](cookbook/suites/first.md) or
 [nest a suite](cookbook/suites/restart.md) under a workflow’s `tasks`.
 To reuse a suite, put its fields under a name in `suites` and reference that
 name in a task list or as the value of the `suite` root.
+
+## Compose a parameter space
+
+Use `parameter_space:` as the root or wrap a nested space in the same key
+inside a workflow's `tasks`. The template can be an inline task or workflow
+or a named definition from `tasks` or `workflows`. For example, this pipeline
+runs a seed grid followed by an ordinary task.
+
+```yaml
+tasks:
+  sample:
+    commands: ['echo "$CW_PARAM_SEED" > seed.txt']
+workflow:
+  name: pipeline
+  tasks:
+    - parameter_space:
+        name: seeds
+        template: sample
+        axes:
+          seed: {values: [1, 2, 3]}
+    - name: finish
+      commands: [echo complete]
+```
+
+For a root grid, a later layer can change one axis by name. For the
+[bundled grid](cookbook/grid.md), `examples/short.yaml` replaces just the
+seed choices.
+
+```yaml
+--8<-- "examples/short.yaml"
+```
+
+Layers merge before expansion. Overridden axes keep their positions, and
+new axes append in declaration order. The regular list replacement rule
+applies to the values of an axis and to workflow child lists.
+
+When a choice supplies an external input source, a relative path starts
+beside the YAML file that declared the axis values. Another layer can
+change the binding without moving that base directory. Python choices use
+the working directory. The shell variable keeps the original choice text.
+Sources with a producer stay relative to that producer's workspace.

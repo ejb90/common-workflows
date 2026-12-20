@@ -115,7 +115,8 @@ class Suite(Workflow):
 
     def _expand(self) -> None:
         nested: dict[str, Any] = {}
-        template = _definition(self.workflow, nested)
+        spaces: dict[str, Any] = {}
+        template = _definition(self.workflow, nested, spaces)
         count = len(_index(template))
         models = self.select()
         if len(models) * count + 1 > MAX_STEPS:
@@ -165,6 +166,7 @@ class Suite(Workflow):
                     for m in models
                 ],
                 "template_suites": nested,
+                **({"template_parameter_spaces": spaces} if spaces else {}),
             }
         )
         self.tasks[:] = candidate.tasks

@@ -557,12 +557,18 @@ def _check_dependencies(steps: dict[str, Task | Workflow], *, scope: str | None 
                 raise ValueError(f"{target}: {source} does not declare output {item.source}")
 
 
-def _definition(workflow: Workflow, selections: dict[str, Any] | None = None) -> Workflow:
-    """Build suites and freeze each placement into an ordinary workflow."""
+def _definition(
+    workflow: Workflow,
+    selections: dict[str, Any] | None = None,
+    parameter_spaces: dict[str, Any] | None = None,
+) -> Workflow:
+    """Expand static helpers and freeze each placement into an ordinary workflow."""
+    from .parameter_space import ParameterSpace
     from .suite import Suite
 
     # Reject excessively large or cyclic object graphs before serialising them.
     pending: list[tuple[Step, int]] = [(workflow, 1)]
+    spaces: list[tuple[ParameterSpace, int]] = []
     count = 0
     needs_placement = False
     while pending:
@@ -575,9 +581,28 @@ def _definition(workflow: Workflow, selections: dict[str, Any] | None = None) ->
         if isinstance(step, Suite):
             needs_placement = True
             step.build()
+        elif isinstance(step, ParameterSpace):
+            needs_placement = True
+            if not step._selection:
+                spaces.append((step, depth))
+                continue
         if isinstance(step.scheduler, SlurmScheduler):
             needs_placement = True
         pending.extend((child, depth + 1) for child in step.children)
+
+    # Reserve every occurrence before allocating any grid. The traversal above
+    # already counted the space itself, including when a definition is reused.
+    for space, depth in spaces:
+        size, height = space._size()
+        if count + size - 1 > MAX_STEPS or depth + height - 1 > MAX_DEPTH:
+            raise ValueError(
+                f"ParameterSpace {space.address_key!r} ({space._dimensions()}) needs {size - 1} "
+                f"descendants with {MAX_STEPS - count} steps remaining "
+                f"(workflow size limit {MAX_STEPS}, depth {depth + height - 1}/{MAX_DEPTH})"
+            )
+        count += size - 1
+    for space, _ in spaces:
+        space.build()
 
     # Lists can change after construction. Revalidate them and separate shared instances.
     root = Workflow.model_validate(workflow.model_dump())
@@ -588,11 +613,12 @@ def _definition(workflow: Workflow, selections: dict[str, Any] | None = None) ->
         if isinstance(step.scheduler, SlurmScheduler):
             copy = copy.model_copy(update={"scheduler": step.scheduler})
         address = prefix + step.address_key
-        if isinstance(step, Suite):
+        if isinstance(step, (Suite, ParameterSpace)):
             assert isinstance(copy, Workflow)
             step._place(copy, address)
-            if selections is not None:
-                selections[address] = step._selection
+            evidence = selections if isinstance(step, Suite) else parameter_spaces
+            if evidence is not None:
+                evidence[address] = step._selection
         if isinstance(copy, Workflow):
             copy.tasks[:] = [
                 place(original, child, address + "/")

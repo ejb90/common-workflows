@@ -61,6 +61,7 @@ nav:
       - Workflow structure:
           - Serial pipelines: examples/cookbook/serial.md
           - Independent parallel tasks: examples/cookbook/parallel.md
+          - Run a parameter grid: examples/cookbook/grid.md
           - Nested workflows: examples/cookbook/nested.md
           - Collect parallel results: examples/cookbook/join.md
       - Model suites:

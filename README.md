@@ -31,6 +31,9 @@ local file, see [database configuration](docs/concepts/database.md).
 Run a workflow across model directories with a [YAML suite](examples/suite.yaml)
 or the [Python Suite helper](docs/reference/index.md#run-a-suite-of-models).
 Each selected model gets its own workspace and shares the suite's run history.
+Use Python [task parametrisation](docs/reference/index.md#expand-a-task-with-parameters)
+to vary one axis or a [parameter grid](docs/examples/cookbook/grid.md) in Python or YAML
+to run a task or workflow for every combination of several axes.
 
 ```sh
 uv run --locked common-workflows conduct examples/suite.yaml --keyword production --list-models
