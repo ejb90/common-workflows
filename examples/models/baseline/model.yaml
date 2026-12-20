@@ -1,0 +1,4 @@
+name: baseline
+tags: [production]
+mesh:
+  resolution: coarse

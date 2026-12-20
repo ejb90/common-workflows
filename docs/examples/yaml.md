@@ -42,8 +42,11 @@ Expect `13` from 2² + 3². Use a fresh run directory each time.
 --8<-- "examples/override.yaml"
 ```
 
+Repeat `--spec` in merge order or pass all layers as positional files.
+The two commands below use the same layers for preview and execution.
+
 ```sh
-uv run common-workflows conduct examples/local.yaml examples/override.yaml --dry-run
+uv run common-workflows conduct --spec examples/local.yaml --spec examples/override.yaml --dry-run
 uv run common-workflows conduct examples/local.yaml examples/override.yaml --directory runs/variant
 cat runs/variant/work/demo/total/answer.txt
 ```

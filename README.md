@@ -17,13 +17,22 @@ From a checkout with Python 3.12+, Bash and [uv](https://docs.astral.sh/uv/), pr
 
 ```sh
 uv sync --locked
-uv run --locked common-workflows conduct examples/local.yaml --dry-run
-uv run --locked common-workflows conduct examples/local.yaml --directory demo
+uv run --locked common-workflows conduct --spec examples/local.yaml --dry-run
+uv run --locked common-workflows conduct --spec examples/local.yaml --directory demo
 uv run --locked common-workflows viz demo
 uv run --locked common-workflows diagnose demo --step demo/total
 ```
 
 Use a new directory for each run. Review commands before running them, since they execute with your permissions.
+
+Each run stores its history in `run.sqlite` by default. To choose a separate
+local file, see [database configuration](docs/concepts/database.md).
+
+To run one workflow in parallel across directories containing `model.yaml`,
+use the [Python Suite helper](docs/reference/index.md#run-a-suite-of-models).
+Each selected model gets its own workspace and shares the suite's run history.
+[Try the suite examples](docs/examples/cookbook.md#model-suites) with the bundled
+models, from selecting cases to combining their results.
 
 Add `-v` for live progress or `-vv` for debug output on stderr. See
 [diagnostics](docs/cli.md#diagnose) for offline reports and JSON exports.

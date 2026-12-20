@@ -1,10 +1,22 @@
 # Common Workflows design and delivery plan
 
-**Status** — Design and delivery plan for Python 3.12–3.14. Gates 1–3 have implementations. Gate 5 has passed simulated and isolated single-node Slurm checks. Site acceptance remains open. Gate 4 and PostgreSQL are deferred. The delivery checklist and outstanding work are maintained in this file.
+**Current status** — Gates 1–3 are implemented for Python 3.12–3.14.
+[Static suite phases 1–3](#static-suites-and-database-configuration) are complete.
+Python callers can select models, build a parallel suite and run it with a
+configurable SQLite location. The [Examples](docs/examples/cookbook.md)
+section has 17 recipes, including six for suites.
+
+**Next for suites** — Finish [phase 4](#4-specification-cli-and-verification)
+with native YAML suite definitions, CLI filters and selection previews.
+The current suite examples pair a YAML workflow template with a Python driver.
+
+**Project gates** — Gate 4 covers runtime expansion and remains deferred, as
+does PostgreSQL. Gate 5 has passed simulated and isolated single-node Slurm
+checks. [Site acceptance](#cluster-acceptance-still-required) remains open.
 
 ## Ranked next work
 
-Priorities 1–3 are implemented. See [diagnostics and serialised reports](#diagnostics-and-serialised-reports) for coverage and remaining site checks. Next is recovery after a lost acknowledgement. Use the [isolated test environment](integration/slurm/README.md) for scheduler changes.
+Priorities 1–3 are implemented. See [diagnostics and serialised reports](#diagnostics-and-serialised-reports) for coverage and remaining site checks. The next scheduler priority is recovery after a lost submission acknowledgement. Use the [isolated test environment](integration/slurm/README.md) for scheduler changes.
 
 | Rank | Feature or milestone | Why now and how to verify it |
 | --- | --- | --- |
@@ -12,7 +24,7 @@ Priorities 1–3 are implemented. See [diagnostics and serialised reports](#diag
 | 2 ✓ | Structured attempt evidence and export | Record phase, reason, checks, timing and provenance. Round-trip versioned JSON and replay ordered events. Verify legacy runs and export failure handling. |
 | 3 ✓ | Slurm diagnosis and accounting | Explain pending jobs and missing evidence. Distinguish requests, allocations and measured usage. Test array identity, conflicting exits, delayed step records and unsupported fields. |
 | 4 | Recovery after a lost submission acknowledgement | A job can be running while the database has only its batch token. Preview candidate matches, then adopt a unique verified allocation on explicit apply. Test zero, multiple and wrong-owner matches, cancellation during recovery and repeated apply without resubmission. |
-| 5 | Graceful timeout and signal handling | A hard kill can lose the receipt. Reserve reporting time, forward signals and record the payload outcome separately. Test a cooperative exit, a forced kill and a missing receipt without releasing successors on uncertain evidence. |
+| 5 (partial) | Graceful timeout and signal handling | Local Bash tests cover cooperative and forced exits. Simulated Slurm tests cover the reporting reserve and timeout receipt with scheduler evidence. External scheduler signals and receipt publication on an authorised partition remain open. |
 | 6 | Multiple attempts per occurrence | Each step currently holds one attempt. Preserve earlier attempts and their diagnostics before enabling retries. Test stale receipts, attempt selection and legacy recovery. |
 | 7 | Selective retry of failed array elements | Avoid rerunning successful simulations. Use fresh attempts and workspaces, preserve the original map and verify that late receipts cannot release a second reduction. |
 | 8 | Verified simulation results and restart inputs | Allow a later run to consume a named, checksummed result. Prove reuse across runs first, then add recoverable archive relocation and test interrupted copies. |
@@ -24,14 +36,103 @@ Priorities 1–3 are implemented. See [diagnostics and serialised reports](#diag
 - [x] Provide a local Nox command for the Python 3.12–3.14 pytest matrix.
   Run each version in its own environment with dependencies from `uv.lock`.
   Verified all three sessions in parallel and a filtered Python 3.12 run.
+- [ ] Decide whether to add an optional submission-host monitor for polling and reconciliation. The current design uses explicit `reconcile`; a monitor needs a lifecycle, scheduling policy and shutdown/restart behavior. Define how it handles ambiguous submissions and cancellation.
+- [ ] Evaluate a scheduler for the monitor. If monitoring itself runs under Slurm, define what happens when it is preempted or requeued and whether a gap in monitoring affects correctness. Receipts and reconciliation must remain authoritative across gaps.
 - [x] Support input destination renaming with the explicit `destination` mapping in Python and YAML.
 - [x] Expand external input globs in source-path order. Reject empty matches, unsafe paths and destination conflicts.
 - [x] Resolve external source templates and wildcard matches at staging time. Allow reusable steps to select files by their resolved path or occurrence address in Python 3.12 and YAML.
 - [x] Accept optional native t-strings for path fields on Python 3.14 and newer. Render and validate concrete paths before snapshotting and keep plain path support on earlier Python versions and in YAML.
 - [x] Support configurable permissions, owner and group for staged input copies.
 - [x] Support explicit `mtime` comparisons and ANY/ALL matching across multiple required output strings.
+- [x] Workflows inherit the same `path`, `inputs` and `outputs` fields as tasks through the shared Step model.
+- [ ] Review step visualisation for complete table and tree views and improve submission preview clarity for users who prefer a compact display.
+- [x] Debug logging is available with `-vv`; review whether a named debug mode is still needed.
+- [x] Add an optional per-task payload timeout, expressed as a fixed duration or a reserve before the configured wallclock. Send TERM, escalate to KILL after a grace period and publish the timeout result through the existing receipt path.
+  Verified with local Bash and a simulated Slurm client running the generated Bash wrapper. See [payload timeout configuration](docs/cli.md#limit-time-spent-in-task-commands).
 
 The isolated Slurm environment has passed locally. Keep [authorised site checks](#slurm-verification-plan) separate. Requeue depends on checkpoint semantics and execution history. PostgreSQL and dynamic expansion remain deferred.
+
+## Static suites and database configuration
+
+A [`Suite`](src/common_workflows/suite.py) is a parallel `Workflow` with one
+child per selected model. The runner expands it before launch and uses the
+ordinary workflow engine, mediation and recovery paths. One run owns the tree.
+
+### 1. Run database
+
+- [x] Support [`Database`](docs/concepts/database.md) on the root workflow or
+  suite. A `conduct(database=...)` or `--database` override takes precedence.
+  Default to `run.sqlite` in the run directory. Resolve relative YAML paths
+  against the declaring layer and Python or CLI paths against the working directory.
+- [x] Store the absolute path and expected run ID in `.database.json` for a
+  custom location. Reopen by run directory for callbacks, inspection, diagnostics,
+  recovery and forks. Protect existing files, prior runs and shared Slurm
+  workspaces. Keep SQLite local to the submission host.
+
+### 2. Discovery and selection
+
+- [x] [Discover models](src/common_workflows/discovery.py) in search-root order
+  and lexical child order. Stop at each `model.yaml`. The root is depth zero,
+  `max_depth` defaults to five and `None` allows unlimited depth. Support
+  exclusion globs, skip linked directories by default and deduplicate physical
+  directories when following links.
+- [x] Match any exact top-level `name`. Search remaining YAML keys and scalar
+  values recursively by case-insensitive substring. Default to all keywords
+  and both populated groups. Support `and` or `or` through `keyword_logic` and
+  `filter_logic`. Reject invalid model definitions, duplicate selected names
+  and empty selections before creating a run.
+
+### 3. Suite construction and model inputs
+
+- [x] Provide [`discover()`, `select()` and `build()`](docs/reference/index.md#run-a-suite-of-models).
+  Build once in place with `suite.build()` followed by `conduct(suite)`, or let
+  resolution build the suite automatically, including inside another workflow.
+- [x] Give each model an isolated workspace and stable address. Rebase internal
+  producers, inherit scheduler settings and preserve file contracts. Default to
+  `mode="parallel"`, `success="all"` and `failure="continue"`.
+- [x] Copy the model directory to `inputs/` by default. Explicit inputs replace
+  that copy and stage `model.yaml` at the model root. Resolve relative sources
+  beside the definition and support absolute globs, copies and links. Export
+  `CW_MODEL_NAME` and `CW_MODEL_INPUTS` for descendant Bash and Slurm tasks.
+- [x] Snapshot selected names, keys, paths, criteria, model file digests and
+  expanded steps. Resume uses the saved selection. Existing input verification
+  still requires the original sources to remain available and unchanged.
+
+### 4. Specification, CLI and verification
+
+- [x] Accept repeatable `conduct --spec FILE` layers and retain positional files.
+- [x] Organise [Examples](docs/examples/cookbook.md) into workflow structure,
+  model suites, files and execution policies, and run history and recovery.
+  Test nested navigation and compare Python examples with resolved YAML
+  workflows. The six [suite recipes](docs/examples/cookbook.md#model-suites)
+  use bundled models and a Python driver for the YAML template.
+- [ ] Add a native `suite:` root alongside the existing `workflow:` option.
+  Require exactly one root. Support inline suites, named workflow templates
+  and search directories relative to the declaring YAML layer.
+- [ ] Extend `conduct` with repeatable `--name` and `--keyword`, plus
+  `--keyword-logic` and `--filter-logic`. Explicit CLI lists replace their
+  corresponding YAML lists. Keep one execution command.
+- [ ] Add `--list-models` to show selected names, paths and counts. Include
+  selection and expanded steps in `--dry-run`. Verify that both modes leave
+  run directories, databases and schedulers untouched.
+- [ ] Test layered overrides, invalid roots, nested references and Python/YAML
+  equivalence. Convert the suite YAML tabs to native definitions and update
+  the CLI guide and README.
+
+### Verification evidence
+
+- The full Nox matrix after the Python suite implementation passed with 339
+  tests and two skips each on Python 3.12 and 3.13, and 341 passes on 3.14.
+  This included all 21 [suite cases](tests/test_suite.py) and the
+  [database tests](tests/test_database.py). Local Bash and simulated Slurm
+  covered isolation, dependencies, admission, cancellation and recovery.
+- A fresh wheel installation verified packaged migrations, nested suites,
+  requested and rounded Slurm times, and local pause and resume. A new
+  duplicate model did not change the saved selection. Missing original inputs
+  blocked verification. No live scheduler was used for this work.
+- After the examples expansion, all 33 [documentation](tests/test_docs.py)
+  and [example](tests/test_examples.py) checks passed. The strict MkDocs build
+  and Ruff checks passed. The database and fork CLI recipes also ran locally.
 
 ## Architecture decisions
 
@@ -49,7 +150,7 @@ The key invariant is that **only a committed decision can release work**. A job 
 
 The design below includes future capabilities. The [delivery gates](#delivery-and-acceptance-gates) and [pilot checklist](#gate-5-verification-status) track implementation and evidence.
 
-Python is the primary interface. Expose conduct, Task, Workflow, input and output types, and scheduler types from common_workflows. Calling conduct validates and snapshots the specification, creates a run and returns a handle with its ID and location. Local execution can wait for completion. Batch submission returns after the initial handoff. Callbacks load the snapshot and never re-execute the user's Python entry point.
+Python is the primary interface. The public package exports `conduct`, `Task`, `Workflow`, `Suite`, `Model`, `Database`, file contracts and scheduler types. Calling conduct validates and snapshots the specification, creates a run and returns a handle with its ID and location. Local execution can wait for completion. Batch submission returns after the initial handoff. Callbacks load the snapshot and never re-execute the user's Python entry point.
 
 Separate reusable definitions from step occurrences and attempts. A definition can be reused in two branches. Each placement gets a distinct occurrence ID and stable address built from parent and child keys. Names are display labels and may repeat. Require explicit keys where names collide and use the address for restart selection. Planned retries will create new attempt IDs under the same occurrence.
 
@@ -58,6 +159,9 @@ Separate reusable definitions from step occurrences and attempts. A definition c
 | Step | Abstract base with name, ID, path, commands, inputs, outputs and optional scheduler. Resolve relative paths against the parent directory. Default to a distinct directory per occurrence and isolate retries. |
 | Task | Executable leaf. Stage inputs, execute the ordered commands in one shell session, verify outputs and report the result. |
 | Workflow | Ordered list of child tasks or workflows, mode, success rule and failure policy. Stage shared inputs once on entry and check declared outputs on exit. Inherit scheduler defaults down the tree. Represent workflow commands as explicit setup or teardown tasks so failures are visible. |
+| Suite | Select models before launch and instantiate one copy of a workflow per model. Use ordinary parallel admission and join rules. |
+| Model | Identify an input directory by its `model.yaml` name, metadata, digest and optional external inputs. |
+| Database | Configure the SQLite file for the entire run on the submission host. |
 | Scheduler | Named execution profile, resource request and adapter for validation, rendering, submission, inspection and cancellation. Keep shell choice separate so Slurm can run Bash. |
 | Mediator | Apply an event to persisted state, decide which siblings are eligible and propagate completion up the parent chain. Keep filesystem and scheduler calls outside this decision. |
 
@@ -72,13 +176,13 @@ Use a safe YAML loader with duplicate-key rejection and Pydantic v2 models share
 - Merge mappings recursively. Later scalar values win. Replace entire lists, including commands and child order. Reject incompatible types and ambiguous nulls. Use an explicit removal operation for inherited optional keys.
 - Resolve source paths relative to the declaring file, preserving file and key provenance through overrides. Show the effective specification and origins in dry-run output.
 - Reject unknown fields, missing or ambiguous references, recursive definitions, invalid resources, empty static groups and unsafe paths. Bound nesting, aliases, expansion size and total run size. Validate even unselected templates for structural errors.
-- Future helper support should allow only registered helpers and checks. Disallow arbitrary imports and evaluated expressions. Shell commands still make a workflow trusted executable input. Warn before users run third-party specifications. Store secret references only.
+- Native YAML helper support should allow only registered helpers and checks. Disallow arbitrary imports and evaluated expressions. Shell commands still make a workflow trusted executable input. Warn before users run third-party specifications. Store secret references only.
 
 Persist the resolved, versioned specification, digest, relevant package and adapter versions, defaults and generated parameters. Require named, versioned providers for deferred Python logic that must run on another node. Reject unresolved closures during validation.
 
 ## Execution semantics
 
-Default to serial, ALL and stop on failure. A serial group releases one child at a time. A parallel group makes all eligible children ready together, subject to concurrency limits and available resources. Parallel execution promises eligibility, not simultaneous start.
+Ordinary workflows default to serial, ALL and stop on failure. Suites default to parallel, ALL and continue on failure. A serial group releases one child at a time. A parallel group makes all eligible children ready together, subject to concurrency limits and available resources. Parallel execution promises eligibility, not simultaneous start.
 
 Treat success as the number of **successful direct children** required after the group settles. Keep this independent of what happens immediately after a failure.
 
@@ -127,9 +231,9 @@ Provide a one-shot reconcile command with preview and apply modes. If compute no
 
 ## Dynamic work and restart
 
-**Suite** repeats a template with a finite list of input records. **Parametrisation** generates records from a grid or a seeded sampling strategy and binds typed values to input, command argument and resource fields. Persist the realised samples and quote substituted arguments. **Iterator** admits one iteration at a time, records the result and stopping decision, then stops or creates the next child. Require a positive maximum and a declared outcome on exhaustion, defaulting to failure if convergence was required.
+The implemented [static suite](#static-suites-and-database-configuration) discovers models before launch. **Dynamic suites** would expand a template from a manifest produced during a run. **Parametrisation** generates records from a grid or a seeded sampling strategy and binds typed values to input, command argument and resource fields. Persist the realised samples and quote substituted arguments. **Iterator** admits one iteration at a time, records the result and stopping decision, then stops or creates the next child. Require a positive maximum and a declared outcome on exhaustion, defaulting to failure if convergence was required.
 
-For a discovery task followed by a dynamic suite, use this protocol.
+The proposed Gate 4 protocol for a discovery task followed by a dynamic suite is below.
 
 1. Discovery publishes a versioned manifest with stable item keys and parameters, or a count for indexed work. Declare the manifest as a required output.
 2. Read it once into a durable snapshot. Check schema, uniqueness, size, allowed fields, paths, resources and remaining run budget. Reject negative counts. Require explicit permission for zero items, then apply the threshold to the empty set.
@@ -147,14 +251,15 @@ Use a local Bash adapter first, then Slurm. Keep Fish rendering and MOAB as late
 
 Resource factories combine site defaults with explicit values and solve only declared relationships. For a uniform layout, total ranks equal nodes times ranks per node, and cores per node required equal ranks per node times CPUs per rank. Infer a missing term only when uniquely determined and integral. Reject contradictions, nonpositive values, oversubscription and unresolved mandatory fields. Keep memory per node and memory per CPU distinct. Accept positive finite integer or float seconds, timedelta and documented duration strings such as HH:MM:SS or D-HH:MM:SS. Round up to backend resolution, show the effective request and check site limits after rounding.
 
-Use [Slurm arrays](https://slurm.schedmd.com/job_array.html) only for independent children with matching submission profiles. Freeze the index-to-attempt mapping before dispatch. Track individual element results regardless of completion order. Respect site array limits, split oversized batches and fall back to separate jobs for heterogeneous work. Retry only selected failed elements.
+Use [Slurm arrays](https://slurm.schedmd.com/job_array.html) only for independent children with matching submission profiles. Freeze the index-to-attempt mapping before dispatch. Track individual element results regardless of completion order. Respect site array limits, split oversized batches and fall back to separate jobs for heterogeneous work. Selective retry remains deferred until multiple attempts are supported.
 
 | Click command | Operator experience |
 | --- | --- |
-| common-workflows conduct | Load ordered YAML files, validate, preview the tree and rendered scripts, launch or fork with start and stop boundaries. Dry runs perform no submission or payload execution and mark unresolved expansions. |
+| common-workflows conduct | Load ordered YAML files using positional paths or repeated `--spec`. Preview the tree and rendered scripts with `--dry-run`. Launch or fork with optional `--database` and step boundaries. |
 | common-workflows mediate | Report an attempt result using the persisted run identity. Print the accepted transition and actions released. |
 | common-workflows viz | Show a Rich tree, status table or event timeline, with a JSON view for automation. Include attempts, scheduler IDs, failures and reasons for waiting. |
 | common-workflows reconcile | Inspect missing callbacks, ambiguous submissions and pending actions. Apply confirmed repairs and record the evidence. |
+| common-workflows diagnose | Inspect run and attempt evidence offline and export structured reports. |
 | common-workflows resume and cancel | Continue a paused run or close admission and request cancellation. |
 
 Organise the package under src/common_workflows. Keep step, task and workflow models separate from scheduler adapters, helper expansion, specification reading, persistence, mediation and rendering. Share one transition engine between conduct, callbacks and recovery. CLI and visualisation consume the public services. No daemon module is needed initially.
@@ -164,19 +269,20 @@ Organise the package under src/common_workflows. Keep step, task and workflow mo
 - [x] **Gate 1** — Typed definitions, stable addresses, policy combinations, admission limits and nested joins. See `models.py`, `engine.py` and the Hypothesis completion-order tests in `tests/test_engine.py`.
 - [x] **Gate 2** — Local Bash execution, staged files, verification, SQLite claims, callbacks and recovery. See `tests/test_local.py` for interrupted dispatch, duplicate callbacks and separate exit and validation evidence.
 - [x] **Gate 3** — YAML overlays and origins, checksummed snapshots, pause, resume and forks. See `tests/test_specification.py` and `tests/test_restart.py` for parity, invalid prerequisites and history preservation.
+- [ ] **Gate 4** — Runtime expansion remains [deferred](#deferred-delivery). The [static suite checklist](#static-suites-and-database-configuration) tracks pre-launch discovery separately.
 - [ ] **Gate 5** — Simulated and isolated tests passed. Hosted CI, site acceptance and scale measurements remain open.
 
 The current store uses step states as durable actions. It commits claims before dispatch and leaves uncertain launches for reconciliation. The lease and multi-attempt model described above is future work. Opening an existing run currently decodes its snapshot without automatically upgrading its schema.
 
-| Phase | Deliverable | Evidence required before moving on |
+| Project gate | Deliverable | Evidence required before moving on |
 | --- | --- | --- |
 | 1 | Python 3.12–3.14 packaging, typed models, validation and a pure transition engine. | Run pytest on 3.12, 3.13 and 3.14. Cover nested serial and parallel groups, every policy combination and invalid definitions. Use Hypothesis to permute events and check invariants. |
 | 2 | Local Bash, SQLite, file checks, conduct, mediate, viz and recovery. | Run real shell tasks in temporary directories. Race concurrent processes, duplicate callbacks and interrupt dispatch before and after commit. Verify one successor action and preserved exit evidence. |
 | 3 | YAML composition, snapshots, pause, fork and restart. | Equivalent Python and YAML inputs produce equivalent resolved trees. Test override provenance, conflicting paths, changed inputs, stale outputs and ambiguous addresses. |
-| 4 (deferred) | Suites, parametrisation, iteration and manifest-driven expansion. | Exercise zero, one, many, invalid and excessive counts, interrupted expansion, deterministic sampling and convergence limits. |
+| 4 (deferred) | Dynamic suites, parametrisation, iteration and manifest-driven expansion. | Exercise zero, one, many, invalid and excessive counts, interrupted expansion, deterministic sampling and convergence limits. |
 | 5 | Submission-host SQLite, Slurm, site preflight and static arrays. | Simulate scheduler faults, then verify submission, cancellation, timeouts, accounting delays and array mapping on a real test partition before claiming cluster support. |
 
-Static arrays group already resolved siblings. They do not implement Gate 4.
+Static suites expand before execution. Slurm arrays group eligible siblings in the resolved tree. Gate 4 concerns work discovered during execution.
 
 ## Diagnostics and serialised reports
 
@@ -364,11 +470,10 @@ The earlier working-tree counts included five payload-timeout cases.
 
 - [ ] Add adoption through reconciliation after an ambiguous submission. Require a unique match on the intended cluster, owner, batch token and expected array membership. Preserve the frozen index map and leave ambiguous cases unresolved.
 - [ ] Retry individual failed elements with fresh attempt IDs and new receipt directories.
-- [ ] Extend the Bash wrapper to forward signals to the payload process group.
-  Reserve time before the effective wallclock for termination and receipt
-  publication. Escalate after a configurable grace period and
-  preserve payload status and timeout reason. Validate the reserve against the
-  allocation. A killed or unreachable node can still prevent receipt creation.
+- [ ] Handle external scheduler signals and verify timeout receipt publication on an
+  authorised partition. Measure startup delay and consider using the scheduler's
+  actual allocation deadline so startup time counts against the payload budget.
+  A killed or unreachable node can still prevent receipt creation.
 - [ ] Add opt-in requeue after defining checkpoint and restart contracts. Slurm
   can restart the script with the same job ID. Track execution generations
   and receipts, reject stale results, bound restarts and require an explicit
@@ -445,4 +550,4 @@ These services share a container filesystem and use process groups with cgroups 
 ## Deferred delivery
 
 - [ ] PostgreSQL and multi-host database writers remain outside this iteration. Run the same persistence tests against both databases when this work resumes.
-- [ ] Gate 4: implement suites, parametrisation, iteration and manifest-driven expansion. Verify zero, one, many, invalid and excessive counts, interrupted expansion, deterministic sampling and convergence limits. Static Slurm arrays remain separate from dynamic expansion.
+- [ ] Gate 4: implement dynamic suites, parametrisation, iteration and manifest-driven expansion. Verify zero, one, many, invalid and excessive counts, interrupted expansion, deterministic sampling and convergence limits. Static Slurm arrays remain separate from dynamic expansion.

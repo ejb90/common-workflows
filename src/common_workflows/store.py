@@ -20,7 +20,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool
 
 from .engine import PENDING, Steps, advance
-from .models import SlurmScheduler, Task, Workflow, resolve
+from .models import SlurmScheduler, Task, Workflow, _definition, resolve
 
 type Row = dict[str, Any]
 log = logging.getLogger(__name__)
@@ -54,9 +54,12 @@ def snapshot(workflow: Workflow, origins: Mapping[str, str], steps: Steps) -> st
         for child in node.children:
             collect(child, address + "/", inherited)
 
+    suites: dict[str, Any] = {}
+    workflow = _definition(workflow, suites)
     collect(workflow, "", None)
     return json.dumps(
         {
+            **({"suites": suites} if suites else {}),
             "requested_seconds": requested,
             "python": platform.python_version(),
             "version": 1,
@@ -177,13 +180,39 @@ def update(
 
 
 class Store:
-    def __init__(self, directory: Path, *, create: bool = False, shared: Path | None = None):
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        create: bool = False,
+        shared: Path | None = None,
+        database: Path | None = None,
+    ):
         self.directory = directory.resolve()
         self.shared = shared
         self.diagnostics = create
-        db = self.directory / "run.sqlite"
-        if not create and not db.is_file():
-            raise ValueError(f"No run at {directory}")
+        self.locator = self.directory / ".database.json"
+        db = database or self.directory / "run.sqlite"
+        expected_id = None
+        if create:
+            db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Reserve the name exclusively before SQLite or migrations can write.
+            db.touch(mode=0o600, exist_ok=False)
+        else:
+            if self.locator.exists():
+                location = json.loads(self.locator.read_text(encoding="utf-8"))
+                if not (
+                    isinstance(location, dict)
+                    and isinstance(location.get("path"), str)
+                    and Path(location["path"]).is_absolute()
+                    and isinstance(location.get("id"), str)
+                ):
+                    raise ValueError(f"Invalid database locator at {directory}")
+                db = Path(location["path"])
+                expected_id = location["id"]
+            if not db.is_file() or db.is_symlink():
+                raise ValueError(f"No run at {directory} (missing or invalid database: {db})")
+        self.database = db
         self.engine = create_engine(
             URL.create("sqlite", database=str(db)), poolclass=NullPool, connect_args={"timeout": 2}
         )
@@ -204,6 +233,8 @@ class Store:
         else:
             with self.read() as c:
                 row = run_row(c)
+                if expected_id is not None and row["id"] != expected_id:
+                    raise ValueError("Database belongs to a different run")
                 self.diagnostics = bool(
                     c.exec_driver_sql(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_evidence'"
@@ -292,6 +323,9 @@ class Store:
                 if a in reused:
                     update(c, a, source="fork", **reused[a])
             self.decide(c)
+        if self.database != self.directory / "run.sqlite":
+            with self.locator.open("x", encoding="utf-8") as stream:
+                json.dump({"path": str(self.database), "id": run_id}, stream)
 
     def decide(self, c: Connection, completed: str | None = None, *, cancel: bool = False) -> None:
         run = c.exec_driver_sql("SELECT status, stop_after FROM run").mappings().one()

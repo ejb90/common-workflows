@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import api, batch, local, slurm
 from .diagnostics import diagnose, export_diagnostics, render_report
-from .models import SlurmScheduler, Task, resolve, warnings_for
+from .models import Database, SlurmScheduler, Task, resolve, warnings_for
 from .specification import load_spec
 from .store import Store
 
@@ -85,7 +85,11 @@ run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=Tru
 
 @main.command()
 @verbose
-@click.argument("files", nargs=-1, required=True, type=click.Path(path_type=Path))
+@click.argument("files", nargs=-1, type=click.Path(path_type=Path))
+@click.option(
+    "--spec", multiple=True, type=click.Path(path_type=Path), help="YAML layer, repeatable."
+)
+@click.option("--database", type=click.Path(path_type=Path), help="New local SQLite file.")
 @click.option("--directory", type=click.Path(path_type=Path), help="New run directory.")
 @click.option(
     "--shared-directory",
@@ -99,6 +103,8 @@ run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=Tru
 @jobs_option
 def conduct(
     files: tuple[Path, ...],
+    spec: tuple[Path, ...],
+    database: Path | None,
     directory: Path | None,
     shared_directory: Path | None,
     dry_run: bool,
@@ -108,9 +114,18 @@ def conduct(
     jobs: int,
 ) -> None:
     """Merge YAML files in order and execute their trusted shell commands."""
+    if files and spec:
+        raise click.UsageError("Use either positional files or --spec for all layers")
+    files = files or spec
+    if not files:
+        raise click.UsageError("Supply a YAML file or --spec")
     logging.getLogger(__name__).info("Resolving %d specification file(s)", len(files))
     workflow, origins = load_spec(*files)
+    if database is not None:
+        workflow = workflow.model_copy(update={"database": Database(path=database)})
     if dry_run:
+        if workflow.database:
+            api.validate_database(workflow.database.path, directory, shared_directory, prior)
         steps = resolve(workflow)
         api.validate_boundaries(steps, start_at, stop_after, prior)
         if prior and start_at:

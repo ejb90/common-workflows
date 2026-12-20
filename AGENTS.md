@@ -2,6 +2,24 @@
 
 This repository implements a Python 3.12–3.14 workflow runner. Read `PLAN.md` for design intent and the delivery checklist, and `README.md` for current usage. Gate 5 is a Slurm pilot. PostgreSQL and Gate 4 dynamic expansion are deferred. Update the checklist as implementation and verification progress. Keep simulated and real-cluster results separate.
 
+## Agent collaboration
+
+The main agent orchestrates the work. Delegate coding, testing and documentation
+to separate agents when those activities are part of the task. Give each agent
+the relevant design decisions, acceptance criteria and a distinct set of files
+to edit. Run independent work in parallel and preserve existing checkout changes.
+
+- The coding agent implements the agreed behaviour and reports interface changes.
+- The testing agent adds regression coverage, runs relevant checks and reports
+  failures or gaps to the main agent.
+- The documentation agent updates usage, examples and guides and verifies the
+  documentation build.
+
+The main agent coordinates dependencies, reviews the combined diff, resolves
+conflicts, verifies the integrated result, updates the delivery checklist in
+`PLAN.md` and reports results to the user. Keep real-cluster actions subject to
+the authorisation requirements below across all agents.
+
 ## Set up and verify
 
 Use a local filesystem, Bash and uv. From the repository root run the relevant checks below.

@@ -1,0 +1,4 @@
+name: remote
+inputs:
+  - source: ../../data/remote/grid.dat
+    destination: inputs/grid.dat

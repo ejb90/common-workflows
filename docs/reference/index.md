@@ -7,10 +7,12 @@ Import these names from `common_workflows`. The examples use [pathlib.Path](http
 | Model | Required fields | Common options |
 | --- | --- | --- |
 | `Task` | `name`, non-empty `commands` | `key`, `path`, `inputs`, `outputs`, `scheduler` |
-| `Workflow` | `name`, non-empty `tasks` | Shared step fields plus `mode`, `failure`, `success`, `max_parallel` |
+| `Workflow` | `name`, non-empty `tasks` | Shared step fields plus `mode`, `failure`, `success`, `max_parallel` and root-only `database` |
+| [`Suite`](#run-a-suite-of-models) | `name`, `workflow`, `directories` | Workflow settings plus discovery and selection filters |
+| [`Database`](../concepts/database.md) | `path` to a new local file | `backend` defaults to `"sqlite"` |
 | `BashScheduler` | None in Python | `name`, `wallclock` in seconds or as a duration |
 
-See [concepts](../concepts.md) for admission and success rules. Both concrete step types inherit their common fields from `Step`.
+See [concepts](../concepts.md) for admission and success rules. Tasks and workflows inherit their common fields from `Step`.
 
 ::: common_workflows.Step
 
@@ -18,11 +20,115 @@ See [concepts](../concepts.md) for admission and success rules. Both concrete st
 
 ::: common_workflows.Workflow
 
+::: common_workflows.Database
+
 ::: common_workflows.BashScheduler
 
 For a [Slurm run](../guides/slurm.md), supply a Slurm profile and a new `shared_directory` to `conduct`. The profile validates each allocation independently. Its resource options are available through `sbatch_args()` for offline inspection.
 
 ::: common_workflows.SlurmScheduler
+
+## Run a suite of models
+
+`Suite` is a parallel `Workflow`. It creates one child workflow per selected
+model, all in one run. Run this example in a fresh directory. It creates
+two model directories before constructing the suite.
+
+```python
+from pathlib import Path
+
+from common_workflows import Model, Suite, Task, Workflow, conduct
+
+for name in ("baseline", "fine"):
+    directory = Path("models") / name
+    directory.mkdir(parents=True)
+    (directory / "model.yaml").write_text(f"name: {name}\ntags: [production]\n")
+
+template = Workflow(
+    name="simulation",
+    tasks=[
+        Task(name="inspect", commands=['echo "$CW_MODEL_NAME"', 'ls "$CW_MODEL_INPUTS"']),
+    ],
+)
+suite = Suite(
+    name="study",
+    workflow=template,
+    directories=[Path("models")],
+    keywords=["production"],
+    max_parallel=2,
+)
+selected: list[Model] = suite.select()
+for model in selected:
+    print(model.name, model.directory)
+
+suite.build()
+run = conduct(suite, directory=Path("runs/study"))
+```
+
+The model name takes the place of the template's root name. The task addresses
+are `study/baseline/inspect` and `study/fine/inspect`. By default the runner
+copies each model directory into that child's `inputs/` directory. The task
+reads its model name from `CW_MODEL_NAME` and the absolute path to the staged
+inputs from `CW_MODEL_INPUTS`. These variables also work in nested tasks.
+
+### Discovery and selection
+
+`suite.discover()` lists all models. `suite.select()` returns the filtered
+list. Each `Model` has a `name`, a matching occurrence `key`, its `directory`,
+the remaining YAML `metadata` and a `digest` of the model file.
+
+| Option | Behaviour |
+| --- | --- |
+| `directories`, `max_depth` | Search roots in order and child directories in lexical order. Depth starts at zero and defaults to a limit of five. Use `None` for unlimited depth. Stop at each directory containing `model.yaml`. |
+| `exclude` | Match child directory names with case-sensitive globs. Supplying a list replaces the defaults of `.git`, `.venv`, `.tox`, `.nox`, `__pycache__` and `node_modules`. |
+| `follow_symlinks` | Skip linked directories by default. Set to `True` to traverse links. Discovery lists each physical model directory once. |
+| `names` | Match any supplied name exactly against the top-level `name`. |
+| `keywords`, `keyword_logic` | Search keys and scalar values recursively outside the top-level `name`. Matches are case-insensitive substrings. Require every keyword by default or use `keyword_logic="or"` for any keyword. |
+| `filter_logic` | Require both populated filter groups by default. Use `filter_logic="or"` for either group. Empty groups impose no restriction. |
+
+Names must be printable, nonblank single path components other than `.` and
+`..`. An empty selection or duplicate selected names stops the build.
+
+### External model inputs
+
+When the data lives elsewhere, set `inputs` in `model.yaml` to replace the
+default directory copy with [external input mappings](../guides/files.md).
+
+```yaml title="models/baseline/model.yaml"
+name: baseline
+tags: [production]
+inputs:
+  - source: /prod/data/my-suite/baseline/*
+    glob: true
+    destination: inputs
+```
+
+Relative sources resolve beside `model.yaml`. Use destinations under `inputs/`
+to make files available through `CW_MODEL_INPUTS`. The runner stages the model
+file separately at the model workflow root. Reserve `model.yaml` there when
+choosing destinations. Each discovered model exposes the resolved mappings
+as `inputs`.
+
+### Building and running
+
+`suite.build()` fills the suite's children in place and returns `None`.
+Calling it again keeps the built selection. You can also pass an unbuilt
+suite directly to `conduct` or nest it in another workflow. The default
+`failure="continue"` lets other models run after a failure. With the default
+`success="all"`, every model must succeed for the suite to pass.
+
+The template's `path`, if set, goes under each model's directory. Internal
+producer references resolve within the same model. Configure `database` only
+on the run's root, leaving it unset on the template. Resuming a run uses the
+saved model selection even if new model directories have appeared. Keep the
+original inputs available and unchanged. Resume still verifies input hashes
+for active and completed steps, and pending steps may need to stage files.
+
+For complete runs with the bundled sample data, see the
+[model suite examples](../examples/cookbook.md#model-suites).
+
+Suite construction currently uses Python. A YAML `suite` section and CLI
+options for selecting and listing models are planned.
 
 ## Declare file contracts
 

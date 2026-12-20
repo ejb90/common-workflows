@@ -116,7 +116,7 @@ Choose two fresh, non-overlapping directories. Neither may contain the other. Th
 
 | Location | Contents |
 | --- | --- |
-| Local `local-run/run.sqlite` | Snapshot, states, job IDs and event history. Keep the database on a local filesystem on the submission host. |
+| Local `local-run/run.sqlite` (default) | Snapshot, states, job IDs and event history. Keep any [custom database location](../concepts/database.md) on a local filesystem on the submission host. |
 | Shared `.run-id` | Identifies the run on the shared mount. Keep this file in place so the submission host can check the mount before advancing the run. |
 | Shared `work/` | Working directories and the [declared inputs and outputs](files.md). |
 | Shared `attempts/<id>/` | Per-attempt payload, standard output, standard error and atomic `exit` receipt. |

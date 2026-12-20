@@ -167,6 +167,8 @@ def _paths(step: Task | Workflow, d: StepDiagnostic, shared: bool) -> dict[str, 
     base = f"{root}/attempts/{d.attempt_id}"
     for name in ("stdout", "stderr", "exit", "payload.sh"):
         paths[name] = f"{base}/{name}"
+    if step.timeout is not None:
+        paths["timeout"] = f"{base}/timeout.log"
     if d.batch_token:
         batch_base = f"shared/batches/{d.batch_token}"
         paths["map"] = f"{batch_base}/index.json"

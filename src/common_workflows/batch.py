@@ -1,6 +1,7 @@
 """Submission-host decisions for Slurm. Compute nodes only write files."""
 
 import logging
+import shlex
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,7 +25,28 @@ FAILED = {
 
 
 def render(task: Task) -> str:
-    return "#!/usr/bin/env bash\nset -eo pipefail\n" + "\n".join(task.commands) + "\n"
+    commands = "set -eo pipefail\n" + "\n".join(task.commands) + "\n"
+    seconds = task.timeout_seconds()
+    if seconds is None:
+        return "#!/usr/bin/env bash\n" + commands
+    assert task.timeout is not None
+    # Keep the timer's diagnostics separate from command stderr. A user command
+    # may independently return the same status as GNU timeout.
+    payload = shlex.quote("exec 2>&3 3>&-\n" + commands)
+    return (
+        "#!/usr/bin/env bash\n"
+        f"exec timeout --verbose --kill-after={task.timeout.grace}s {seconds}s "
+        f'bash -c {payload} "$0" "$@" 3>&2 2>"$(dirname -- "$0")/timeout.log"\n'
+    )
+
+
+def payload_timed_out(root: Path, attempt: str, code: int | None) -> bool:
+    if code not in {124, 137}:
+        return False
+    try:
+        return (root / "attempts" / attempt / "timeout.log").stat().st_size > 0
+    except OSError:
+        return False
 
 
 def preview_arrays(steps: Steps) -> list[Row]:
@@ -218,6 +240,7 @@ def inspect_batch(
         job = r["job_id"]
         observed = observations.get(job)
         code, receipt = read_receipt(db.shared, attempt)
+        timed_out = payload_timed_out(db.shared, attempt, code)
         facts: Row = {
             **evidence.get(job, {}),
             "availability": "available" if observed else "delayed" if job else "unconfirmed",
@@ -231,10 +254,16 @@ def inspect_batch(
         detail = None
         if observed in FAILED:
             state = "failed"
-            detail = f"Slurm {observed}"
+            detail = (
+                "payload timeout exceeded (Slurm FAILED)"
+                if timed_out and observed == "FAILED"
+                else f"Slurm {observed}"
+            )
         elif observed == "COMPLETED" and code is not None:
             state = "verify" if code == 0 else "failed"
-            detail = f"Bash exited {code}" if code else None
+            detail = (
+                "payload timeout exceeded" if timed_out else f"Bash exited {code}" if code else None
+            )
         elif not observed or observed == "COMPLETED":
             if attempt == fail_attempt:
                 state = "failed"
@@ -274,7 +303,17 @@ def inspect_batch(
                     source="operator"
                     if detail == "Operator confirmed interrupted attempt"
                     else "reconcile",
-                    evidence={"receipt": receipt, "exit_code": code, "scheduler_state": observed},
+                    evidence={
+                        "receipt": receipt,
+                        "exit_code": code,
+                        "scheduler_state": observed,
+                        **({"payload_timeout": True} if timed_out else {}),
+                        **(
+                            {"reason": "payload_timeout"}
+                            if timed_out and observed in {"FAILED", "COMPLETED"}
+                            else {}
+                        ),
+                    },
                     scheduler_state=observed,
                     exit_code=code,
                     detail=detail,

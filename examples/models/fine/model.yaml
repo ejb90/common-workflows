@@ -1,0 +1,4 @@
+name: fine
+tags: [production, validation]
+mesh:
+  resolution: fine

@@ -1,28 +1,61 @@
 # Examples
 
-Choose a recipe by what needs to finish before the next task can start. Each page has **Python** and **YAML** tabs for the same workflow. Switch languages to compare the definitions. Your selection follows you between recipes.
+Start with [a serial pipeline](cookbook/serial.md) to pass a file between two tasks,
+or [run your first suite](cookbook/suites/first.md) to apply the same workflow
+to several models. Each recipe includes the expected result and **Python** and
+**YAML** tabs. Your language selection follows you between pages.
 
-## Arrange the work
+Run the examples from the checkout root after [setting up the environment](../quickstart.md).
+All recipes use local Bash or an offline preview. Choose a fresh run directory
+and database file each time a recipe names them explicitly.
 
-| If you need to… | Recipe | Example |
-| --- | --- | --- |
-| Pass one task’s output to the next | [Serial pipelines](cookbook/serial.md) | Stage a cell count under a new filename |
-| Limit how many cases run at once | [Independent parallel tasks](cookbook/parallel.md) | Run three grids with two active slots |
-| Let each case advance at its own pace | [Nested workflows](cookbook/nested.md) | Mesh and solve independently for each grid |
-| Wait for every case before combining files | [Collect parallel results](cookbook/join.md) | Add cell counts from two branches |
+## Workflow structure
 
-## Control and check a run
+| Recipe | What you'll do |
+| --- | --- |
+| [Serial pipelines](cookbook/serial.md) | Pass a cell count to the next task under a new filename. |
+| [Independent parallel tasks](cookbook/parallel.md) | Run three grids with two active slots. |
+| [Nested workflows](cookbook/nested.md) | Mesh and solve independently for each grid. |
+| [Collect parallel results](cookbook/join.md) | Wait for two branches and add their cell counts. |
 
-| If you need to… | Recipe | Example |
-| --- | --- | --- |
-| Give one task different time limits | [Reusable tasks and timeouts](cookbook/reuse.md) | Preview a short test and a full run |
-| Keep useful results after a failure | [Partial success](cookbook/partial.md) | Select a residual from a successful case |
-| Reject incomplete output even after a zero exit | [Output checks and failure](cookbook/checks.md) | Skip publication when a convergence marker is missing |
-| Stage matching inputs and check the report | [Stage and check files](cookbook/file-contracts.md) | Combine samples and look for a completion marker at the end |
-| Inspect an intermediate file before continuing | [Pause and resume](cookbook/restart.md) | Check the grid before launching a solve |
+## Model suites
 
-## Run a recipe
+[Run your first suite](cookbook/suites/first.md) with three small models in
+`examples/models/`. The Python tab defines the whole study in Python. The YAML
+tab pairs a YAML workflow template with a Python driver that selects and runs
+the models. Both versions use the same files.
 
-Start from the checkout root with the [quickstart environment](../quickstart.md). Each recipe is independent and uses local Bash. The Python examples choose a fresh directory under `.common-workflows/`. The YAML commands use named directories under `runs/`. For a repeat run, choose a fresh directory and update the inspection commands to match.
+### Find and select models
 
-See [workflow concepts](../concepts.md) for the rules behind the examples or [YAML composition](yaml.md) to vary a recipe across files.
+| Recipe | What you'll do |
+| --- | --- |
+| [Search multiple directories](cookbook/suites/discovery.md) | Inspect two catalogues without launching tasks. Try depth limits, overlapping search roots and exclusions. |
+| [Combine names and keywords](cookbook/suites/filters.md) | Keep a baseline alongside fine production models using AND and OR. |
+
+### Inputs and results
+
+| Recipe | What you'll do |
+| --- | --- |
+| [External data](cookbook/suites/external.md) | Read a grid from a separate data directory using a mapping in `model.yaml`. |
+| [Files between model tasks](cookbook/suites/pipeline.md) | Reuse one producer address and double each model's cell count independently. |
+| [Pause and combine results](cookbook/suites/restart.md) | Check two models before resuming the study to compute their total. |
+
+## Files and execution policies
+
+| Recipe | What you'll do |
+| --- | --- |
+| [Stage and check files](cookbook/file-contracts.md) | Combine matching samples and look for a completion marker at the end. |
+| [Output checks and failure](cookbook/checks.md) | Skip publication when a command exits successfully but a convergence marker is missing. |
+| [Reusable tasks and timeouts](cookbook/reuse.md) | Preview the same task with different time limits. |
+| [Partial success](cookbook/partial.md) | Keep a useful result after one branch fails. |
+
+## Run history and recovery
+
+| Recipe | What you'll do |
+| --- | --- |
+| [Separate SQLite file](cookbook/runs/database.md) | Store run history on a local disk and reopen it through the run directory. |
+| [Pause and resume](cookbook/restart.md) | Check the grid before launching a solve in the same run. |
+| [Fork from a verified result](cookbook/runs/fork.md) | Rerun the solver in a new workspace using a previously generated mesh. |
+
+For layered specifications, see [YAML composition](yaml.md). To preview a
+batch submission offline, see the [Slurm pilot](../guides/slurm.md).

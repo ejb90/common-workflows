@@ -13,7 +13,7 @@ from . import batch, slurm
 from .engine import TERMINAL, Steps, boundary
 from .files import check_inputs, copy_reused, stage, verify
 from .local import drain
-from .models import Workflow, resolve, warnings_for
+from .models import Database, Workflow, resolve, warnings_for
 from .store import Row, Store, record, rows, run_row, uses_slurm
 
 
@@ -71,7 +71,7 @@ def validate_reuse(old: Store, steps: Steps, start: str) -> dict[str, Row]:
         prior = old.steps[a]
         step = steps[a]
         # Ancestors can have changed successors. Their own policies must still match.
-        exclude = {"tasks"} if a in ancestors else set()
+        exclude = {"tasks", "database"} if a in ancestors else {"database"}
         if type(prior) != type(step) or prior.model_dump(exclude=exclude) != step.model_dump(
             exclude=exclude
         ):
@@ -125,11 +125,30 @@ def validate_boundaries(
         raise ValueError("Stop boundary precedes start")
 
 
+def validate_database(
+    database: Path, directory: Path | None, shared: Path | None, prior: Path | None
+) -> None:
+    """Check the proposed location without creating any run files."""
+    if shared and database.is_relative_to(shared.resolve()):
+        raise ValueError("Keep SQLite outside the shared Slurm directory")
+    if directory and database.is_relative_to(directory.resolve()):
+        relative = database.relative_to(directory.resolve())
+        if not relative.parts or relative.parts[0] in {"work", "attempts", ".database.json"}:
+            raise ValueError("Database conflicts with a reserved run path")
+    if prior and database.is_relative_to(prior.resolve()):
+        raise ValueError("Fork outside the prior run directories")
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        candidate = Path(str(database) + suffix)
+        if candidate.exists() or candidate.is_symlink():
+            raise FileExistsError(f"Database file already exists: {candidate}")
+
+
 def conduct(
     workflow: Workflow,
     *,
     directory: Path | None = None,
     shared_directory: Path | None = None,
+    database: Database | None = None,
     jobs: int = 4,
     stop_after: str | None = None,
     prior: Path | None = None,
@@ -137,6 +156,8 @@ def conduct(
     origins: Mapping[str, str] | None = None,
 ) -> Run:
     """Run local tasks and hand off eligible Slurm jobs. Use reconcile to advance batch work."""
+    if database is not None:
+        workflow = workflow.model_copy(update={"database": database})
     steps = resolve(workflow)
     validate_boundaries(steps, start_at, stop_after, prior)
     if jobs < 1 or not shutil.which("bash"):
@@ -145,6 +166,8 @@ def conduct(
         warnings.warn(warning, stacklevel=2)
     path = (directory or Path(".common-workflows") / uuid4().hex).resolve()
     shared = shared_directory.resolve() if shared_directory else None
+    database_path = workflow.database.path if workflow.database else path / "run.sqlite"
+    validate_database(database_path, path, shared, prior)
     if uses_slurm(steps):
         if shared is None:
             raise ValueError(
@@ -158,7 +181,7 @@ def conduct(
     old = Store(prior) if prior is not None else None
     if old:
         old.check_mount()
-        for candidate in (path, shared):
+        for candidate in (path, shared, database_path):
             if candidate and any(
                 candidate.is_relative_to(base) for base in (old.directory, old.shared) if base
             ):
@@ -172,7 +195,7 @@ def conduct(
     work = (shared or path) / "work"
     work.mkdir()
     reused = _reuse(old, steps, start_at, work, evidence) if old and start_at else {}
-    db = Store(path, create=True, shared=shared)
+    db = Store(path, create=True, shared=shared, database=database_path)
     db.initialize(
         workflow, steps, origins or {}, stop_after, _handle(old).id if old else None, reused
     )

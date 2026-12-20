@@ -13,7 +13,7 @@ Start with `uv run common-workflows viz DIRECTORY --table`. Check the run status
 
 For [Slurm jobs](slurm.md), keep the local database and shared workspace separate. Reconcile from the original submission host. The examples below use local Bash.
 
-Keep `run.sqlite`, `work/` and `attempts/` together on local disk on the same host. Each example below starts independently from the repository root. Use a new directory for each `conduct` command.
+Keep the run directory and its [SQLite database](../concepts/database.md) on local disk on the same host. Each example below starts independently from the repository root. Use a new directory for each `conduct` command.
 
 ## Pause and resume
 

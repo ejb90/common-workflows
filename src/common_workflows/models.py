@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from datetime import timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -93,7 +93,7 @@ def _duration(value: object, info: ValidationInfo) -> int | None:
         or value <= 0
         or (isinstance(value, float) and not math.isfinite(value))
     ):
-        raise ValueError("wallclock must be positive and finite")
+        raise ValueError("duration must be positive and finite")
     # A fractional site limit must never be rounded up to admit a longer job.
     return math.floor(value) if info.field_name == "max_wallclock" else math.ceil(value)
 
@@ -418,8 +418,51 @@ class Step(_Spec, ABC):
         return self
 
 
+class PayloadTimeout(_Spec):
+    """Stop user commands early enough to publish their result."""
+
+    duration: int | None = None
+    reserve: int | None = None
+    grace: int = 5
+
+    _seconds = field_validator("duration", "reserve", "grace", mode="before")(_duration)
+
+    @model_validator(mode="after")
+    def _mode(self) -> Self:
+        if (self.duration is None) == (self.reserve is None):
+            raise ValueError("specify exactly one of duration or reserve")
+        if self.reserve is not None and self.reserve <= self.grace:
+            raise ValueError("timeout reserve must exceed the termination grace")
+        return self
+
+    def seconds(self, wallclock: int | None) -> int:
+        if self.duration is not None:
+            if wallclock is not None and self.duration + self.grace >= wallclock:
+                raise ValueError("timeout duration plus grace must be below the wallclock")
+            return self.duration
+        assert self.reserve is not None
+        if wallclock is None or self.reserve >= wallclock:
+            raise ValueError(
+                "timeout reserve requires an explicit wallclock larger than the reserve"
+            )
+        return wallclock - self.reserve
+
+
 class Task(Step):
     commands: list[str] = Field(min_length=1)
+    timeout: PayloadTimeout | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        fields: dict[str, object] = handler(self)
+        if self.timeout is None:
+            fields.pop("timeout", None)
+        return fields
+
+    def timeout_seconds(self) -> int | None:
+        if self.timeout is None:
+            return None
+        return self.timeout.seconds(self.scheduler.wallclock if self.scheduler else None)
 
     @field_validator("commands")
     @classmethod
@@ -433,12 +476,35 @@ class Task(Step):
         return []
 
 
+class Database(_Spec):
+    """A new submission-host database for one run."""
+
+    backend: Literal["sqlite"] = "sqlite"
+    path: PathValue
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, path: Path) -> Path:
+        if not path.name.strip() or path.name == ".." or "\0" in str(path):
+            raise ValueError("expected a database filename")
+        return path.parent.resolve() / path.name
+
+
 class Workflow(Step):
+    database: Database | None = None
+
     tasks: list[Task | Workflow] = Field(min_length=1, max_length=MAX_STEPS)
     mode: Literal["serial", "parallel"] = "serial"
     success: Literal["all", "one", "none"] = "all"
     failure: Literal["stop", "continue"] = "stop"
     max_parallel: int | None = Field(default=None, ge=1, strict=True)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        fields: dict[str, object] = handler(self)
+        if self.database is None:
+            fields.pop("database", None)
+        return fields
 
     @property
     def children(self) -> list[Task | Workflow]:
@@ -449,6 +515,8 @@ class Workflow(Step):
         keys: set[str] = set()
         destinations = [item.destination for item in self.inputs if not item.glob]
         for child in self.tasks:
+            if isinstance(child, Workflow) and child.database is not None:
+                raise ValueError("Only the root workflow can configure a database")
             key = child.address_key
             if key in keys:
                 raise ValueError(f"duplicate step key {key!r} in {self.name!r}, set unique keys")
@@ -458,12 +526,16 @@ class Workflow(Step):
         return self
 
 
-def _check_dependencies(steps: dict[str, Task | Workflow]) -> None:
+def _check_dependencies(steps: dict[str, Task | Workflow], *, scope: str | None = None) -> None:
     order = {address: i for i, address in enumerate(steps)}
     for target, step in steps.items():
         for item in step.inputs:
             source = item.producer
             if source is None:
+                continue
+            # An unplaced suite may consume outputs from an enclosing serial group.
+            # Full resolution checks every producer once the parent is known.
+            if scope is not None and not source.startswith(scope + "/"):
                 continue
             if source not in steps:
                 raise ValueError(f"{target}: unknown producer {source!r}")
@@ -485,15 +557,14 @@ def _check_dependencies(steps: dict[str, Task | Workflow]) -> None:
                 raise ValueError(f"{target}: {source} does not declare output {item.source}")
 
 
-def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Task | Workflow]:
-    """Index occurrences in preorder, resolving directories and scheduler inheritance.
+def _definition(workflow: Workflow, selections: dict[str, Any] | None = None) -> Workflow:
+    """Build suites and freeze each placement into an ordinary workflow."""
+    from .suite import Suite
 
-    Reusable definitions stay untouched. Source paths are relative to the producer
-    for internal inputs and absolute for external inputs.
-    """
     # Reject excessively large or cyclic object graphs before serialising them.
     pending: list[tuple[Step, int]] = [(workflow, 1)]
     count = 0
+    needs_placement = False
     while pending:
         step, depth = pending.pop()
         count += 1
@@ -501,10 +572,48 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
             raise ValueError(f"workflow exceeds depth {MAX_DEPTH} or size {MAX_STEPS}")
         if not isinstance(step, (Task, Workflow)):
             raise TypeError("expected a Task or Workflow in tasks")
+        if isinstance(step, Suite):
+            needs_placement = True
+            step.build()
+        if isinstance(step.scheduler, SlurmScheduler):
+            needs_placement = True
         pending.extend((child, depth + 1) for child in step.children)
 
     # Lists can change after construction. Revalidate them and separate shared instances.
     root = Workflow.model_validate(workflow.model_dump())
+
+    def place(step: Task | Workflow, copy: Task | Workflow, prefix: str) -> Task | Workflow:
+        # Dumping a scheduler retains only the minute-rounded allocation. Keep
+        # the original immutable profile for per-task requested-time evidence.
+        if isinstance(step.scheduler, SlurmScheduler):
+            copy = copy.model_copy(update={"scheduler": step.scheduler})
+        address = prefix + step.address_key
+        if isinstance(step, Suite):
+            assert isinstance(copy, Workflow)
+            step._place(copy, address)
+            if selections is not None:
+                selections[address] = step._selection
+        if isinstance(copy, Workflow):
+            copy.tasks[:] = [
+                place(original, child, address + "/")
+                for original, child in zip(step.children, copy.children, strict=True)
+            ]
+        return copy
+
+    if needs_placement:
+        placed = place(workflow, root, "")
+        assert isinstance(placed, Workflow)
+        return placed
+    return root
+
+
+def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Task | Workflow]:
+    """Index occurrences in preorder, resolving directories and scheduler inheritance.
+
+    Reusable definitions stay untouched. Source paths are relative to the producer
+    for internal inputs and absolute for external inputs.
+    """
+    root = _definition(workflow)
     steps: dict[str, Task | Workflow] = {}
 
     implicit: list[str] = []
@@ -521,6 +630,11 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
         occurrence = node.model_copy(
             update={"key": key, "path": directory, "scheduler": scheduler or BashScheduler()}
         )
+        if isinstance(occurrence, Task):
+            try:
+                occurrence.timeout_seconds()
+            except ValueError as exc:
+                raise ValueError(f"{address}: {exc}") from exc
         steps[address] = occurrence
         if isinstance(occurrence, Workflow):
             occurrence.tasks[:] = [

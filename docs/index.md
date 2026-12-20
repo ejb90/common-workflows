@@ -14,6 +14,7 @@ Use `common_workflows` to run a sequence of Bash tasks, execute independent case
 | Run a case and check the answer | [Quickstart](quickstart.md) |
 | Decide which tasks can run together | [Workflow concepts](concepts.md) |
 | Compare Python and YAML workflows | [Examples](examples/cookbook.md) |
+| Run one workflow across a catalogue of models | [Model suite examples](examples/cookbook.md#model-suites) |
 | Change a case without editing the base file | [YAML composition](examples/yaml.md) |
 | Pass a result to the next step and check its contents | [Inputs and outputs](guides/files.md) |
 | Understand a failed run or repeat the last stage | [Restart and recovery](guides/recovery.md) |

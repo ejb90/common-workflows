@@ -28,8 +28,12 @@ def _mapping(value: object, where: str) -> Mapping:
 
 
 def _read(path: Path) -> Mapping:
+    return _parse_yaml(path.read_text(encoding="utf-8"), path)
+
+
+def _parse_yaml(text: str, path: Path, *, bind_inputs: bool = True) -> Mapping:
     # Count expanded nodes, including every alias use, before building Python models.
-    loader = yaml.SafeLoader(path.read_text(encoding="utf-8"))
+    loader = yaml.SafeLoader(text)
     remaining = 200_000
 
     def visit(node: Node, depth: int) -> Any:
@@ -49,7 +53,7 @@ def _read(path: Path) -> Mapping:
             # Lists are replaced as a whole. Bind sources in this layer, even
             # for inline steps nested inside an enclosing workflow's task list.
             inputs = result.get("inputs")
-            if isinstance(inputs, list):
+            if bind_inputs and isinstance(inputs, list):
                 for item in inputs:
                     if (
                         isinstance(item, dict)
@@ -78,10 +82,15 @@ def _read(path: Path) -> Mapping:
 
 
 def _merge(
-    target: Mapping, layer: Mapping, origins: dict[str, str], path: Path, prefix: str = ""
+    target: Mapping,
+    layer: Mapping,
+    origins: dict[str, str],
+    path: Path,
+    prefix: tuple[str, ...] = (),
 ) -> None:
     for key, value in layer.items():
-        location = prefix + key.replace(".", r"\.")
+        keys = (*prefix, key)
+        location = ".".join(part.replace(".", r"\.") for part in keys)
         if isinstance(value, dict) and "$remove" in value:
             if len(value) != 1 or value["$remove"] is not True or key not in target:
                 raise ValueError(f"invalid removal at {location}")
@@ -95,8 +104,14 @@ def _merge(
         ):
             raise ValueError(f"incompatible override at {location}")
         if isinstance(value, dict):
-            _merge(target.setdefault(key, {}), value, origins, path, location + ".")
+            _merge(target.setdefault(key, {}), value, origins, path, keys)
         else:
+            match keys:
+                case ("workflow", "database", "path") | ("workflows", _, "database", "path"):
+                    if isinstance(value, str):
+                        if not value.strip():
+                            raise ValueError("database path cannot be empty")
+                        value = str(path.parent / value)
             target[key] = value
             origins[location] = str(path)
 

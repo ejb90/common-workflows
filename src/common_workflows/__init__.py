@@ -2,12 +2,15 @@
 
 from .api import Run, cancel, conduct, inspect_run, resume
 from .diagnostics import DiagnosticReport, StepDiagnostic, diagnose, export_diagnostics
+from .discovery import Model
 from .local import reconcile
 from .models import (
     BashScheduler,
+    Database,
     Input,
     MtimeCheck,
     Output,
+    PayloadTimeout,
     SlurmScheduler,
     Step,
     Task,
@@ -15,17 +18,22 @@ from .models import (
     resolve,
 )
 from .specification import load_spec
+from .suite import Suite
 
 __all__ = [
     "BashScheduler",
+    "Database",
     "DiagnosticReport",
     "Input",
+    "Model",
     "MtimeCheck",
     "Output",
+    "PayloadTimeout",
     "Run",
     "SlurmScheduler",
     "Step",
     "StepDiagnostic",
+    "Suite",
     "Task",
     "Workflow",
     "cancel",

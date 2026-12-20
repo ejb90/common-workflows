@@ -27,6 +27,8 @@ common-workflows conduct examples/local.yaml --directory runs/demo --jobs 2 --st
 | Argument or option | Effect |
 | --- | --- |
 | `FILE...` | Merge one or more YAML files from left to right. |
+| `--spec PATH` | Repeat for each YAML layer in order. Use either this option or positional files for all layers. |
+| `--database PATH` | Override the root [database location](concepts/database.md) with a new SQLite file on local disk. |
 | `--directory PATH` | Create a new run here. The default is a unique directory under `.common-workflows/`. |
 | `--shared-directory PATH` | Required for Slurm. Create a new shared workspace outside the local SQLite run directory. |
 | `--jobs N` | Allow up to N concurrent local actions. The default is 4 and the minimum is 1. |
@@ -59,6 +61,30 @@ common-workflows diagnose runs/trace -vv --json > report.json 2> debug.log
 Verbosity applies to this invocation. For a Slurm run, use it again on
 `reconcile` to see the next scheduler queries. Local callback messages go to
 `callback.log` beside the attempt's `stdout` and `stderr`.
+
+## Limit time spent in task commands
+
+Set `timeout` on a task in YAML or pass `PayloadTimeout` in Python. Use
+`duration` for a fixed amount of elapsed time or `reserve` to subtract time
+from the task's effective scheduler wallclock. Specify one mode per task.
+
+For example, `timeout: {reserve: "00:00:30", grace: 5}` with a five-minute
+wallclock gives the commands 270 seconds from payload launch. The Python
+equivalent is `timeout=PayloadTimeout(reserve=30, grace=5)`. Use
+`timeout: {duration: 120}` for a two-minute payload limit. Durations accept
+seconds or the same duration syntax as `wallclock`. Slurm rounds the
+allocation wallclock up to whole minutes before the reserve is subtracted.
+
+Timed tasks require GNU `timeout` on the execution host. At the payload
+limit it sends TERM to the command group and escalates to KILL after
+`grace` seconds, which defaults to five. The reserve must exceed the grace.
+If you set both a fixed duration and a scheduler wallclock, leave room for
+the grace and result publication. Allow for startup time when choosing the
+reserve, since the payload timer starts when the commands launch.
+
+The local wrapper writes an exit receipt before calling `mediate`. Slurm
+tasks write a receipt for submission-host reconciliation. A payload timeout
+fails the task and leaves timer diagnostics in the attempt's `timeout.log`.
 
 ## diagnose
 

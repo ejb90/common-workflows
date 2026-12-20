@@ -23,13 +23,23 @@ from .store import Row, Store, now, observe, record, rows, status, step_row, upd
 log = logging.getLogger(__name__)
 
 
-def wrapper(directory: Path, attempt: str) -> str:
+def wrapper(directory: Path, attempt: str, *, timed: bool = False) -> str:
     base = directory / "attempts" / attempt
     result = shlex.quote(str(base / "exit"))
     callback_log = shlex.quote(str(base / "callback.log"))
     callback = shlex.join(
         [sys.executable, "-m", "common_workflows", "mediate", str(directory), attempt]
     )
+    launch = f"bash {shlex.quote(str(base / 'payload.sh'))}"
+    if timed:
+        # GNU timeout uses a separate process group. Let the wrapper kill that
+        # group if the launcher cancels the run or reaches the hard wallclock.
+        launch = f"""set -m
+{launch} &
+payload=$!
+trap 'kill -KILL -- "-$payload" 2>/dev/null; wait "$payload" 2>/dev/null; exit 143' TERM
+wait "$payload"
+"""
     return f"""#!/usr/bin/env bash
 # common-workflows bash-1
 finish() {{
@@ -39,7 +49,7 @@ finish() {{
     exit "$rc"
 }}
 trap finish EXIT
-bash {shlex.quote(str(base / "payload.sh"))}
+{launch}
 """
 
 
@@ -63,6 +73,7 @@ def mediate(db: Store, attempt: str) -> str:
     code = int((db.directory / "attempts" / attempt / "exit").read_text())
     if code < 0 or code > 255:
         raise ValueError("Invalid Bash exit status")
+    timed_out = batch.payload_timed_out(db.directory, attempt, code)
     with db.write() as c:
         row = step_row(c, a)
         if row["state"] not in {"submitting", "running"}:
@@ -76,9 +87,17 @@ def mediate(db: Store, attempt: str) -> str:
             a,
             state,
             source="receipt",
-            evidence={"receipt": "valid", "exit_code": code},
+            evidence={
+                "receipt": "valid",
+                "exit_code": code,
+                **({"reason": "payload_timeout"} if timed_out else {}),
+            },
             exit_code=code,
-            detail=f"Bash exited {code}" if code else None,
+            detail="payload timeout exceeded"
+            if timed_out
+            else f"Bash exited {code}"
+            if code
+            else None,
         )
         return state
 
@@ -91,7 +110,7 @@ def _launch(db: Store, row: Row, step: Task) -> None:
     base.mkdir(parents=True)
     (base / "payload.sh").write_text(batch.render(step))
     script = base / "run.sh"
-    script.write_text(wrapper(db.directory, attempt))
+    script.write_text(wrapper(db.directory, attempt, timed=step.timeout is not None))
     assert step.path and step.scheduler
     with (base / "stdout").open("wb") as out, (base / "stderr").open("wb") as err:
         with db.read() as c:
@@ -121,10 +140,19 @@ def _launch(db: Store, row: Row, step: Task) -> None:
                     cancelling = status(c) == "cancelling"
                 if (timeout or cancelling) and not (base / "exit").exists():
                     try:
-                        os.killpg(proc.pid, signal.SIGKILL)
+                        if step.timeout is not None:
+                            proc.terminate()
+                            try:
+                                proc.wait(timeout=1)
+                            except subprocess.TimeoutExpired:
+                                pass
+                        if proc.poll() is None and not (base / "exit").exists():
+                            os.killpg(proc.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                     proc.wait()
+                    if batch.read_receipt(db.directory, attempt)[1] == "valid":
+                        break
                     with db.write() as c:
                         if step_row(c, a)["state"] == "running":
                             _finish(

@@ -1,0 +1,4 @@
+name: trial
+tags: [experimental]
+mesh:
+  resolution: fine
