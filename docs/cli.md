@@ -31,15 +31,22 @@ common-workflows conduct examples/local.yaml --dry-run
 common-workflows conduct examples/local.yaml --directory runs/demo --jobs 2 --stop-after demo/squares
 ```
 
+The positional file argument accepts one or more YAML paths. For example,
+`conduct base.yaml site.yaml` loads `base.yaml` first and then applies
+`site.yaml`. Repeating `--spec` is an equivalent way to supply those ordered
+YAML layers. Do not mix positional YAML paths with `--spec`. With `--python`,
+the Python object supplies the base definition and any YAML layers apply to it.
+
 | Argument or option | Effect |
 | --- | --- |
-| `FILE...` | Merge one or more YAML files from left to right. |
+| `YAML_FILE...` | Merge one or more YAML files from left to right. |
 | `--spec PATH` | Repeat for each YAML layer in order. Use either this option or positional files for all layers. |
 | `--python FILE:OBJECT` | Import a trusted Python workflow definition. Apply any YAML layers to it before expansion. |
 | `--database PATH` | Override the root [database location](concepts/database.md) with a new SQLite file on local disk. |
 | `--directory PATH` | Create a new run here. The default is a unique directory under `.common-workflows/`. |
 | `--shared-directory PATH` | Required for Slurm. Create a new shared workspace outside the local SQLite run directory. |
 | `--jobs N` | Allow up to N concurrent local actions. The default is 4 and the minimum is 1. |
+| `-v`, `--verbose` | Show progress on stderr. Repeat for debug details. |
 | `--dry-run` | Print JSON with the resolved workflow, origins, warnings and scripts. Check requested boundaries and reuse evidence without creating a run or launching commands. |
 | `--dry-run --compact` | Show a short submission preview with task addresses, local or Slurm execution and possible arrays. Requires `--dry-run`. |
 | `--stop-after ADDRESS` | Pause after this step or subtree succeeds, before releasing successors. |

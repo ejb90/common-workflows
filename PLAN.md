@@ -16,37 +16,12 @@ cover manual retries under parallel stop policies, cancelled delays, stale
 callbacks and competing launchers. Gate 5 has passed simulated and isolated
 single-node Slurm testing.
 Real-site acceptance remains open. Gate 4 and PostgreSQL are deferred.
+The [CLI presentation update](history/cli-presentation.md) uses Rich Click
+throughout the command tree.
 
 ## Ranked next work
 
-### 1. Make CLI output clear and colourful
-
-Click handles commands and errors, and Rich currently renders only the `viz`
-tree and table. Their state labels have no styles. Run summaries, diagnostics,
-the event timeline, reconciliation and compact previews use plain `click.echo`
-text. The earlier `viz` milestone called for a Rich tree, status table and
-timeline; see [milestone history](history/plan-milestones.md).
-
-- [ ] Define one CLI presentation layer with a small, consistent state palette
-  and semantic headings, counts, actions, paths and identifiers. Use Rich for
-  human views of `conduct`, `resume`, `retry`, `cancel`, `reconcile`, `diagnose`,
-  `viz` (tree, table and timeline) and `conduct --dry-run --compact`. Keep
-  Click for parsing and command errors. Make warnings and next actions easy to
-  find, including failed steps within an overall successful run.
-- [ ] Preserve plain machine output for `viz --json`, `diagnose --json`,
-  `diagnose --events`, `diagnose --export`, `conduct --dry-run`, `--list-models`
-  and path or ID outputs used by scripts. Keep their schemas, stdout, exit
-  codes and Python API behaviour stable. Keep verbose logs on stderr.
-- [ ] Detect terminal colour support; respect `NO_COLOR` and non-TTY output.
-  Keep all states understandable without colour. Handle narrow terminals and
-  long addresses, paths and Slurm IDs without losing actionable evidence.
-- [ ] Add CLI regression coverage for terminal styling, plain redirected
-  output, machine-readable modes, failure and partial-success reports, Slurm
-  handoff and reconciliation, and narrow width. Update CLI usage and examples
-  with representative human output. Run the relevant CLI tests and standard
-  lint, type and documentation checks.
-
-### 2. Recover lost Slurm submission acknowledgements
+### 1. Recover lost Slurm submission acknowledgements
 
 - [ ] Preview candidate jobs by batch token and explicitly adopt only a unique
   allocation matching the intended cluster, owner and expected array membership.
@@ -54,13 +29,13 @@ timeline; see [milestone history](history/plan-milestones.md).
   matches unresolved without resubmitting.
 - [ ] Test cancellation during recovery, repeated apply and late evidence.
 
-### 3. Graceful timeout and signals
+### 2. Graceful timeout and signals
 
 - [ ] Verify external scheduler signals and receipt publication on an
   authorised partition. Measure startup delay and assess allocation deadlines
   when calculating the payload budget.
 
-### 4. Additional result stores and archiving
+### 3. Additional result stores and archiving
 
 #### Additional storage backends
 
@@ -88,7 +63,7 @@ Verify Python/YAML equivalence, local Bash and simulated Slurm behaviour,
 checksum failures, missing files, symlinks and unchanged historical runs.
 Keep real-cluster verification separate.
 
-### 5. Shared task directories
+### 4. Shared task directories
 
 - [ ] Define stable occurrence references, ordering, ownership, staging and
   cleanup. Reject concurrent writers and ambiguous references.

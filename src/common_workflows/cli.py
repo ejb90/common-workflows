@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Literal
@@ -38,7 +39,11 @@ _STATE_STYLES = {
 
 def _human(value: str, *, err: bool = False) -> None:
     """Print operator text with restrained styling and no markup interpolation."""
-    output = Console(stderr=err, markup=False)
+    no_color = bool(os.getenv("NO_COLOR"))
+    force_color = os.getenv("FORCE_COLOR") not in {None, "", "0"} and not no_color
+    output = Console(
+        stderr=err, markup=False, no_color=no_color, force_terminal=force_color or None
+    )
     lines = value.splitlines() or [""]
     for line in lines:
         styled = Text(line)
@@ -88,6 +93,7 @@ verbose = click.option(
     "-v",
     "--verbose",
     count=True,
+    metavar="",
     callback=_verbosity,
     expose_value=False,
     help="Show progress on stderr. Repeat for debug details.",
@@ -118,9 +124,19 @@ def report(run: api.Run) -> None:
 
 @main.command()
 @verbose
-@click.argument("result_id")
-@click.option("--result-store", required=True, type=click.Path(path_type=Path, file_okay=False))
-@click.option("--destination", required=True, type=click.Path(path_type=Path, file_okay=False))
+@click.argument("result_id", help="ID of a published simulation result.")
+@click.option(
+    "--result-store",
+    required=True,
+    type=click.Path(path_type=Path, file_okay=False),
+    help="Local store containing the result.",
+)
+@click.option(
+    "--destination",
+    required=True,
+    type=click.Path(path_type=Path, file_okay=False),
+    help="Archive root directory.",
+)
 @click.option("--artifact", "artifacts", multiple=True, help="Select a named artifact. Repeatable.")
 @click.option("--name", default="default", show_default=True, help="Archive profile name.")
 def archive_result(
@@ -142,8 +158,18 @@ def archive_result(
     )
 
 
-jobs_option = click.option("--jobs", type=click.IntRange(min=1), default=4, show_default=True)
-run_arg = click.argument("directory", type=click.Path(path_type=Path, exists=True, file_okay=False))
+jobs_option = click.option(
+    "--jobs",
+    type=click.IntRange(min=1),
+    default=4,
+    show_default=True,
+    help="Maximum concurrent local actions.",
+)
+run_arg = click.argument(
+    "directory",
+    type=click.Path(path_type=Path, exists=True, file_okay=False),
+    help="Existing run directory.",
+)
 
 
 def _suite_grids(suites: dict[str, Any], prefix: str = "") -> dict[str, Any]:
@@ -217,9 +243,18 @@ def _compact_preview(steps: Steps, warnings: list[str]) -> None:
 
 @main.command()
 @verbose
-@click.argument("files", nargs=-1, type=click.Path(path_type=Path))
+@click.argument(
+    "yaml_files",
+    nargs=-1,
+    type=click.Path(path_type=Path),
+    metavar="YAML_FILE...",
+    help="YAML layers in order. Equivalent to repeated --spec; do not mix them.",
+)
 @click.option(
-    "--spec", multiple=True, type=click.Path(path_type=Path), help="YAML layer, repeatable."
+    "--spec",
+    multiple=True,
+    type=click.Path(path_type=Path),
+    help="YAML file to merge in order. Repeat for layers; do not mix with positional YAML files.",
 )
 @click.option(
     "--python",
@@ -259,12 +294,16 @@ def _compact_preview(steps: Steps, warnings: list[str]) -> None:
 @click.option(
     "--filter-logic", type=click.Choice(["and", "or"]), help="Combine name and keyword matches."
 )
-@click.option("--prior", type=click.Path(path_type=Path))
-@click.option("--start-at")
-@click.option("--stop-after")
+@click.option(
+    "--prior",
+    type=click.Path(path_type=Path),
+    help="Previous run directory to fork from; use with --start-at.",
+)
+@click.option("--start-at", help="Full step address where a fork begins; use with --prior.")
+@click.option("--stop-after", help="Full step address after which the new run pauses.")
 @jobs_option
 def conduct(
-    files: tuple[Path, ...],
+    yaml_files: tuple[Path, ...],
     spec: tuple[Path, ...],
     python_spec: str | None,
     database: Path | None,
@@ -285,9 +324,9 @@ def conduct(
     """Load an optional Python definition, merge YAML layers in order and run the workflow."""
     if compact and not dry_run:
         raise click.UsageError("--compact requires --dry-run")
-    if files and spec:
+    if yaml_files and spec:
         raise click.UsageError("Use either positional files or --spec for all layers")
-    files = files or spec
+    files = yaml_files or spec
     if not files and python_spec is None:
         raise click.UsageError("Supply a YAML file, --spec or --python FILE:OBJECT")
     logging.getLogger(__name__).info("Resolving %d specification file(s)", len(files))
@@ -371,7 +410,7 @@ def conduct(
 @main.command()
 @verbose
 @run_arg
-@click.argument("attempt")
+@click.argument("attempt", help="Saved attempt ID whose exit receipt should be consumed.")
 def mediate(directory: Path, attempt: str) -> None:
     """Consume an attempt's saved exit receipt."""
     click.echo(local.mediate(Store(directory), attempt))
@@ -380,10 +419,12 @@ def mediate(directory: Path, attempt: str) -> None:
 @main.command()
 @verbose
 @run_arg
-@click.option("--json", "as_json", is_flag=True)
-@click.option("--timeline", is_flag=True)
+@click.option(
+    "--json", "as_json", is_flag=True, help="Print the machine-readable run report as JSON."
+)
+@click.option("--timeline", is_flag=True, help="Show recorded state transitions in time order.")
 @click.option("--attempts", is_flag=True, help="Show every task attempt in the tree or table.")
-@click.option("--table", "as_table", is_flag=True)
+@click.option("--table", "as_table", is_flag=True, help="Show steps as a table instead of a tree.")
 @click.option("--columns", help=f"Comma-separated tree or table columns: {', '.join(COLUMNS)}.")
 @click.option(
     "--filter",
@@ -437,7 +478,7 @@ def viz(
 @main.command()
 @verbose
 @run_arg
-@click.option("--apply", is_flag=True)
+@click.option("--apply", is_flag=True, help="Apply confirmed recovery actions and advance the run.")
 @click.option("--fail-attempt", help="Mark a confirmed stopped attempt failed.")
 @jobs_option
 def reconcile(directory: Path, apply: bool, jobs: int, fail_attempt: str | None) -> None:
@@ -508,8 +549,12 @@ def diagnostic_command(
 @main.command()
 @verbose
 @run_arg
-@click.argument("step")
-@click.option("--override", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.argument("step", help="Full address of the failed task to retry.")
+@click.option(
+    "--override",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="YAML file with retry policy overrides.",
+)
 @jobs_option
 def retry(directory: Path, step: str, override: Path | None, jobs: int) -> None:
     """Request one more attempt for a failed task."""
