@@ -9,6 +9,13 @@ common-workflows --help
 common-workflows conduct --help
 ```
 
+Commands use Rich Click help and errors. Human-readable run summaries,
+previews, diagnostics and visualizations highlight states and next actions in
+an interactive terminal. The same information remains readable when colour
+is unavailable; set `NO_COLOR=1` to suppress terminal colour explicitly.
+JSON and JSON Lines modes stay plain for scripts. Commands that print a path
+or result ID also keep that value on its own line for easy capture.
+
 !!! warning "Local execution"
     Run only trusted specifications. Bash runs with your permissions.
     Keep the SQLite run directory on local disk and leave the foreground
@@ -357,6 +364,11 @@ settings if it has no retry policy. It can release skipped successors.
 For Slurm this can submit new jobs. See [retry eligibility and checkpoint
 selection](guides/recovery.md#retry-a-failed-task).
 
+If [several parallel tasks failed](guides/recovery.md#retry-several-failed-parallel-tasks),
+retry each failed address separately. The command reports the whole run's
+status. Check `viz --attempts` before repeating a request, since another
+failed task can keep the run failed after the selected task succeeds.
+
 To supply your own retry settings, save a YAML mapping in `override.yaml`.
 Put retry fields directly at the top level. This example assumes the
 failed task declared a checkpoint called `progress`.
@@ -410,8 +422,10 @@ command.
 common-workflows mediate runs/demo "$ATTEMPT"
 ```
 
-The command reads `attempts/ATTEMPT/exit`. A zero exit queues output checks,
-a nonzero exit records failure and a repeated report prints `ignored`.
+For the current attempt the command reads `attempts/ATTEMPT/exit`.
+A zero exit queues output checks. A nonzero exit records an attempt failure
+and can trigger a retry. A duplicate report or a late callback for a
+superseded attempt prints `ignored`.
 If the launcher has stopped, use `reconcile` to process pending work.
 
 ## reconcile

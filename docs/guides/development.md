@@ -97,8 +97,16 @@ text, so the published site needs no Graphviz service.
 | Which step can run next? | `engine.py` | Apply policies and propagate child outcomes to ancestors |
 | How does an action start? | `store.py`, `local.py` | Claim a pending step in SQLite, commit, then dispatch outside the transaction |
 | How does a task finish? | `local.py`, `files.py` | Save the exit receipt, mediate the result and verify declared outputs |
+| How does a retry preserve evidence? | `retries.py`, `history.py`, `checkpoints.py` | Select verified checkpoints from one attempt, retain its workspace and record the replacement attempt |
 | How are Slurm jobs submitted? | `arrays.py`, `batch.py`, `slurm.py` | Freeze eligible siblings, submit once and reconcile each result against scheduler evidence |
 | What does the operator see? | `cli.py` | Format states, events and diagnostics for the terminal |
+
+Each submission host uses advisory file locks under `.recovery/` in its local
+run directory. Attempt IDs protect local work and batch tokens protect Slurm
+submissions. A launcher holds the lock through the work and checks the
+committed claim again before acting. Recovery skips a busy lock. The operating
+system releases locks on process exit. Leave the files in place so concurrent
+workers always lock the same inode.
 
 For example, when a command exits with zero, the callback requests verification. A missing required file can still fail the task. A repeated callback sees the updated state and leaves the existing decision in place. The [recovery guide](recovery.md) explains how to inspect this evidence.
 

@@ -126,9 +126,12 @@ def _launch(db: Store, row: Row, step: Task) -> None:
     assert step.path and step.scheduler
     with (base / "stdout").open("wb") as out, (base / "stderr").open("wb") as err:
         with db.read() as c:
+            if not _current(c, a, attempt, "submitting"):
+                return
             if status(c) != "running":
                 with db.write() as tx:
-                    _finish(db, tx, a, "cancelled")
+                    if _current(tx, a, attempt, "submitting"):
+                        _finish(db, tx, a, "cancelled")
                 return
         log.debug("Launching Bash for %s attempt %s", a, attempt)
         proc = subprocess.Popen(
@@ -140,7 +143,7 @@ def _launch(db: Store, row: Row, step: Task) -> None:
         )
         start = time.monotonic()
         with db.write() as c:
-            if step_row(c, a)["state"] == "submitting":
+            if _current(c, a, attempt, "submitting"):
                 update(c, a, "running", pid=proc.pid)
         while proc.poll() is None:
             try:
@@ -164,7 +167,7 @@ def _launch(db: Store, row: Row, step: Task) -> None:
                     if batch.read_receipt(db.directory, attempt)[1] == "valid":
                         break
                     with db.write() as c:
-                        if step_row(c, a)["state"] == "running":
+                        if _current(c, a, attempt, "running"):
                             _finish(
                                 db,
                                 c,
@@ -201,7 +204,7 @@ def _launch(db: Store, row: Row, step: Task) -> None:
         mediate(db, attempt)
     else:
         with db.write() as c:
-            if step_row(c, a)["state"] in {"running", "submitting"}:
+            if _current(c, a, attempt, "running", "submitting"):
                 record(
                     c,
                     a,
@@ -212,10 +215,22 @@ def _launch(db: Store, row: Row, step: Task) -> None:
                 )
 
 
+def _current(c: Connection, address: str, attempt: str, *states: str) -> bool:
+    latest = step_row(c, address)
+    return latest["attempt"] == attempt and latest["state"] in states
+
+
 def _perform(db: Store, row: Row) -> None:
+    # A second launcher may see a committed claim just before its worker starts.
+    # Serialize the file operations and recheck the claim after taking the lock.
+    with db.claim_lock(row["attempt"], wait=True):
+        _perform_claim(db, row)
+
+
+def _perform_claim(db: Store, row: Row) -> None:
     a = row["address"]
     with db.read() as c:
-        if step_row(c, a)["attempt"] != row["attempt"]:
+        if not _current(c, a, row["attempt"], PENDING[row["state"]]):
             return
         steps = db.execution(c)
         meta = (
@@ -276,7 +291,7 @@ def _perform(db: Store, row: Row) -> None:
             if meta and isinstance(step, Task):
                 retries.restore(db, step, meta, evidence, checks)
             with db.write() as c:
-                if step_row(c, a)["state"] != phase or step_row(c, a)["attempt"] != row["attempt"]:
+                if not _current(c, a, row["attempt"], phase):
                     return
                 _finish(
                     db,
@@ -325,7 +340,7 @@ def _perform(db: Store, row: Row) -> None:
                         result_phase = "publication"
                         extra["result_id"] = publish(db, step, row, outputs)
             with db.write() as c:
-                if step_row(c, a)["state"] == phase and step_row(c, a)["attempt"] == row["attempt"]:
+                if _current(c, a, row["attempt"], phase):
                     retries.save(c, row, captured)
                     _finish(
                         db,
@@ -440,7 +455,7 @@ def reconcile(
             _, receipt = batch.read_receipt(db.directory, attempt)
             if receipt != "valid" and apply and db.diagnostics:
                 with db.write() as c:
-                    if step_row(c, a)["state"] == state:
+                    if _current(c, a, attempt, state):
                         observe(
                             c, r, "receipt", {"availability": receipt, "receipt": receipt}, now()
                         )
@@ -450,33 +465,33 @@ def reconcile(
             report.append(f"{a}: replay receipt")
             if apply:
                 mediate(db, attempt)
-        elif state in {"assessing", "retrying"}:
-            report.append(f"{a}: repeat {state}")
-            if apply:
+        elif state in {"assessing", "retrying", "checking"} or attempt == fail_attempt:
+            pending = {"assessing": "assess", "retrying": "retry", "checking": "verify"}.get(state)
+            action = "repeat verification" if state == "checking" else f"repeat {state}"
+            if not apply:
+                report.append(f"{a}: {action}")
+                continue
+            with db.claim_lock(attempt, wait=False) as available:
+                if not available:
+                    report.append(f"{a}: worker active, skipped recovery")
+                    continue
                 with db.write() as c:
-                    latest = step_row(c, a)
-                    if latest["state"] == state and latest["attempt"] == attempt:
-                        update(c, a, "assess" if state == "assessing" else "retry")
+                    if not _current(c, a, attempt, state):
+                        continue
+                    if pending:
+                        update(c, a, pending)
                         db.decide(c)
-        elif state == "checking":
-            report.append(f"{a}: repeat verification")
-            if apply:
-                with db.write() as c:
-                    if step_row(c, a)["state"] == "checking":
-                        update(c, a, "verify")
-                        db.decide(c)
-        elif attempt == fail_attempt:
-            with db.write() as c:
-                if step_row(c, a)["state"] == state:
-                    _finish(
-                        db,
-                        c,
-                        a,
-                        "failed",
-                        source="operator",
-                        detail="Operator confirmed interrupted attempt",
-                    )
-                    report.append(f"{a}: confirmed failure")
+                    else:
+                        _finish(
+                            db,
+                            c,
+                            a,
+                            "failed",
+                            source="operator",
+                            detail="Operator confirmed interrupted attempt",
+                        )
+                        action = "confirmed failure"
+                    report.append(f"{a}: {action}")
         else:
             why = f", receipt {receipt}" if receipt else ""
             report.append(f"{a}: unresolved {state} {attempt}{why}, check before marking failed")

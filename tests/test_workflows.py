@@ -8,15 +8,20 @@ import pytest
 from common_workflows import (
     Input,
     Output,
+    Retry,
     Task,
     Workflow,
+    attempts,
+    cancel,
     diagnose,
     inspect_run,
     load_spec,
     local,
     reconcile,
     resume,
+    retry,
 )
+from common_workflows.store import Store
 
 
 def pipeline():
@@ -330,3 +335,80 @@ workflow:
     work = backend.work() / "work-area/layout"
     assert (work / "first[1]/report").read_text() == "first[1]\nfirst result\n"
     assert (work / "second/report").read_text() == "second\nsecond result\n"
+
+
+def test_manual_retry_two_failed_parallel_siblings(backend):
+    # Hold local commands until both workers have started. For Slurm the
+    # submission host dispatches both siblings before the first reconciliation.
+    def failing(name, peer):
+        commands = ["touch started"]
+        if backend.name == "local":
+            commands.append(
+                f"for i in {{1..200}}; do test -e ../{peer}/started && break; sleep 0.05; done"
+            )
+        return Task(name=name, commands=[*commands, "exit 17"])
+
+    parallel = Workflow(
+        name="samples",
+        mode="parallel",
+        failure="stop",
+        tasks=[failing("a", "b"), failing("b", "a")],
+    )
+    workflow = Workflow(
+        name="study",
+        tasks=[parallel, Task(name="reduce", commands=["echo once >> launches"])],
+    )
+    a, b = "study/samples/a", "study/samples/b"
+    directory = backend.root / "run"
+    initial = backend.run(workflow, expected="failed")
+    assert initial[a]["exit_code"] == initial[b]["exit_code"] == 17
+    assert initial["study/reduce"]["state"] == "skipped"
+
+    retry(directory, a, override=Retry(commands=["echo first > fixed"]))
+    middle = backend.settle(directory, expected="failed")
+    assert middle[a]["state"] == "succeeded"
+    assert middle[b] == initial[b]
+    assert middle["study/reduce"]["state"] == "skipped"
+    assert (backend.work() / a / "fixed").read_text() == "first\n"
+    assert not (backend.work() / "study/reduce/launches").exists()
+
+    retry(directory, b, override=Retry(commands=["echo second > fixed"]))
+    final = backend.settle(directory)
+    assert final[a] == middle[a]
+    assert (backend.work() / b / "fixed").read_text() == "second\n"
+    for address in (a, b):
+        assert [r["exit_code"] for r in attempts(directory, address)] == [17, 0]
+    assert (backend.work() / "study/reduce/launches").read_text() == "once\n"
+
+
+def test_cancellation_during_retry_delay_preserves_workspace(backend, monkeypatch):
+    directory = backend.root / "run"
+    address = "study/solve"
+    # Stop at the durable delay instead of racing the real clock.
+    original = Store.claim
+
+    def cancel_on_delay(db):
+        row = original(db)
+        if row is None and inspect_run(directory)["steps"][address]["state"] == "retry":
+            cancel(directory)
+        return row
+
+    monkeypatch.setattr(Store, "claim", cancel_on_delay)
+    solve = Task(
+        name="solve",
+        commands=["echo original > state", "exit 17"],
+        retry=Retry(max_attempts=2, delay=10, commands=["echo fixed > state"]),
+    )
+    backend.run(Workflow(name="study", tasks=[solve]), jobs=1, expected="cancelled")
+    reconcile(directory, apply=True)
+    failed, cancelled = attempts(directory, address)
+    assert failed["exit_code"] == 17 and cancelled["state"] == "cancelled"
+    assert cancelled["exit_code"] is None and cancelled["job_id"] is None
+    for attempt in (failed, cancelled):
+        report = diagnose(directory, attempt=attempt["attempt"])
+        workspace = Path(attempt["workspace"])
+        assert report.path(report.steps[0].paths["workspace"]) == workspace
+        if attempt is failed:
+            assert (workspace / "state").read_text() == "original\n"
+        else:
+            assert not (workspace / "state").exists()

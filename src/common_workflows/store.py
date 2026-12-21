@@ -1,5 +1,6 @@
 """Local SQLite repository. A pending step state is its unique durable action."""
 
+import fcntl
 import hashlib
 import json
 import logging
@@ -20,6 +21,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool
 
 from .engine import PENDING, Steps, advance
+from .files import _within
 from .models import SlurmScheduler, Task, Workflow, _definition, resolve
 
 type Row = dict[str, Any]
@@ -140,6 +142,10 @@ def observe(c: Connection, row: Row, source: str, data: Row, at: str) -> None:
     """Keep freshness for each query and history only when its result changes."""
     if not c.info.get("diagnostics"):
         return
+    # A slow scheduler query may finish after the task has a new attempt.
+    # record() assigns events to the current attempt in this transaction.
+    if step_row(c, row["address"])["attempt"] != row["attempt"]:
+        return
     key = (row["attempt"], source)
     encoded = json.dumps(data, sort_keys=True)
     prior = c.exec_driver_sql(
@@ -259,6 +265,23 @@ class Store:
         )
         self.workspace = (self.shared or self.directory) / "work"
 
+    @contextmanager
+    def claim_lock(self, key: str, *, wait: bool) -> Generator[bool]:
+        """Serialize replayable work and operator recovery on this submission host.
+
+        Lock files stay in place to preserve the inode across competing opens.
+        Process exit releases the lock even if the launcher died mid-operation.
+        """
+        path = _within(self.directory, Path(".recovery") / key)
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        with path.open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
+
     def check_mount(self) -> None:
         """Never create or submit work on a missing or substituted shared mount."""
         if self.shared:
@@ -373,12 +396,20 @@ class Store:
             if isinstance(task, Task) and (task.retry or task.checkpoints):
                 update(c, completed, "assess", source="retry")
                 states[completed] = "assess"
+        manual: frozenset[str] = frozenset()
+        if self.multiple and "failed" in states.values():
+            manual = frozenset(
+                c.exec_driver_sql(
+                    "SELECT address FROM attempts WHERE manual=1 AND final_row IS NULL"
+                ).scalars()
+            )
         result = advance(
             self.steps,
             states,
             completed=completed,
             stop_after=run["stop_after"],
             cancel=cancel or run["status"] == "cancelling",
+            manual=manual,
         )
         for a, state in result.states.items():
             if states[a] != state:

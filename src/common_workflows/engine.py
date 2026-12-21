@@ -28,6 +28,7 @@ def advance(
     completed: str | None = None,
     stop_after: str | None = None,
     cancel: bool = False,
+    manual: frozenset[str] = frozenset(),
 ) -> Decision:
     """Propagate one committed event through the tree without performing I/O."""
     states = current.copy()
@@ -65,7 +66,10 @@ def advance(
         )
         for k in keys:
             if stopped:
-                close(k)
+                # The operator admitted this one task despite another failed
+                # peer. Keep stop in force for every other unstarted child.
+                if k not in manual:
+                    close(k)
             elif slots > 0 and states[k] == "waiting":
                 visit(k)
                 slots -= 1

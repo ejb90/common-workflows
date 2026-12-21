@@ -63,6 +63,8 @@ models, from selecting cases to combining their results.
 
 Add `-v` for live progress or `-vv` for debug output on stderr. See
 [diagnostics](docs/cli.md#diagnose) for offline reports and JSON exports.
+The CLI uses Rich Click help and highlights run states in interactive terminals.
+Set `NO_COLOR=1` for plain output; JSON modes remain suitable for scripts.
 
 ## Documentation
 

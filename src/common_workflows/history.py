@@ -9,10 +9,31 @@ from .models import Task
 from .store import Row, Store, rows
 
 
+def _workspace_owners(c: Connection) -> dict[str, str]:
+    """A queued retry gets the task path only after the workspace move commits.
+
+    The retry-to-ready transition is recorded atomically with the move's
+    acknowledgement. A cancellation before that handoff keeps the old owner.
+    Use saved events so inspection also works offline for existing runs.
+    """
+    return dict(
+        c.exec_driver_sql(
+            """SELECT a.address, a.previous FROM attempts a
+           WHERE a.final_row IS NULL AND a.previous IS NOT NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM event_evidence d JOIN events e USING(seq)
+               WHERE d.attempt=a.attempt AND d.previous='retrying'
+               AND e.state IN ('ready','cancelled')
+           )"""
+        ).all()
+    )
+
+
 def selected_rows(db: Store, c: Connection, current: dict[str, Row], attempt: str | None) -> None:
     """Annotate current rows for diagnosis, replacing just the selected historical task."""
     if not db.multiple:
         return
+    owners = {a: r["attempt"] for a, r in current.items()} | _workspace_owners(c)
     for meta in c.exec_driver_sql(
         "SELECT * FROM attempts WHERE final_row IS NULL OR attempt=? ORDER BY number",
         (attempt,),
@@ -20,9 +41,10 @@ def selected_rows(db: Store, c: Connection, current: dict[str, Row], attempt: st
         address = meta["address"]
         if meta["final_row"] is not None:
             current[address] = json.loads(meta["final_row"])
-            current[address]["archived"] = True
+
         row = current[address]
         if row["attempt"] == meta["attempt"]:
+            row["archived"] = row["attempt"] != owners[address]
             row.update(
                 number=meta["number"],
                 checkpoints=json.loads(meta["checkpoints"]),
@@ -33,6 +55,7 @@ def selected_rows(db: Store, c: Connection, current: dict[str, Row], attempt: st
 def _read(db: Store, step: str | None) -> dict[str, list[Row]]:
     with db.read() as c:
         current = rows(c)
+        owners = _workspace_owners(c) if db.multiple else {}
         metadata: dict[str, list[Row]] = {}
         if db.multiple:
             for meta in c.exec_driver_sql(
@@ -55,6 +78,7 @@ def _read(db: Store, step: str | None) -> dict[str, list[Row]]:
             row = current[address]
             if archived := record.get("final_row"):
                 row = json.loads(archived)
+            if row["attempt"] != owners.get(address, current[address]["attempt"]):
                 workspace = (db.shared or db.directory) / "attempts" / row["attempt"] / "work"
             history[address].append(
                 {

@@ -106,6 +106,36 @@ You can still inspect the recorded attempt in those runs.
 For an independent workflow consuming a successful result, use a
 [result ID](../concepts/restarts.md#simulation-results).
 
+### Retry several failed parallel tasks
+
+Suppose both `study/samples/left` and `study/samples/right` failed in a
+parallel group with `failure: stop`. Request one task at a time.
+
+```sh
+common-workflows retry runs/study study/samples/left
+common-workflows viz runs/study --attempts
+```
+
+Check the **left attempt** in the history. It can succeed while the run
+remains failed because the right task still needs attention. In that case
+the CLI returns a nonzero exit code for the run. On Slurm, reconcile until
+the attempt finishes before deciding what to retry next.
+
+```sh
+common-workflows retry runs/study study/samples/right
+common-workflows viz runs/study --attempts
+```
+
+The successful left task keeps its outputs. Once both tasks succeed, the
+group can finish and release the reduction. If another operator
+has already changed the run, inspect the latest history before issuing
+another request. Each accepted manual retry grants an additional attempt.
+
+Only skipped branches that have never staged work or retried can reopen
+automatically. If an affected branch already staged files or has a skipped
+retry, the command leaves the run unchanged. [Fork](#fork-from-a-step)
+from the enclosing parallel group to start with fresh workspaces.
+
 ## Pause and resume
 
 In the [YAML example](../examples/yaml.md), two parallel tasks calculate squares. To inspect both values before computing the total, pause after the entire `demo/squares` group.
@@ -211,6 +241,13 @@ uv run common-workflows viz ongoing --timeline
 
 Cancellation closes admission and asks the foreground launcher to terminate running local process groups. It can leave incomplete files. If the status is `cancelling`, check again for `cancelled`. If the launcher has disappeared, inspect the actual processes before assuming the commands have stopped. Use a fork to retry a cancelled run.
 
+If you cancel during a retry delay, the pending attempt never launches.
+Until the runner moves the old workspace, it stays at the original task
+path under `work/`. The cancelled attempt creates no working files.
+Use `viz ongoing --attempts` to find the **failed** attempt ID, then
+`diagnose ongoing --attempt ATTEMPT_ID --json` to locate its workspace
+and checkpoint evidence. The files belong to the attempt that wrote them.
+
 ## Recover an interrupted run
 
 The Bash wrapper saves the exit code in `attempts/<id>/exit` before reporting it to the database. If the launcher disappears, a saved exit code can let the next launcher finish verification without running the command twice. There is no background monitor.
@@ -230,12 +267,23 @@ Use the full attempt ID from the report to locate `attempts/<id>/stdout`, `stder
 
 | Preview | What happens with `--apply` |
 | --- | --- |
-| `pending` | The launcher handles a queued staging, execution or verification action. |
+| `pending` | The launcher handles queued work, including retries whose delay has elapsed. |
 | `replay receipt` | The saved exit code is reported again. A zero exit code still requires output verification. |
+| `repeat assessing` | Check the failed attempt's checkpoints and retry eligibility again. |
+| `repeat retrying` | Finish moving the previous workspace before staging the retry. |
 | `repeat verification` | The launcher checks the outputs again. |
 | `unresolved` | The attempt stays unresolved unless you explicitly confirm failure or new evidence arrives. |
 
 ### Apply a recovery decision
+
+If another worker still holds the lock for verification, checkpoint
+assessment or workspace transfer, recovery skips that operation. Give the
+worker time to finish, then preview again. This guard also prevents two
+recovery processes from repeating the same operation at the same time.
+The same protection applies to `--fail-attempt` while a local worker is
+launching or running a command, or while `sbatch` is submitting a job or
+array. An unacknowledged submission still needs independent confirmation
+that the job stopped before you mark the attempt failed.
 
 ```sh
 uv run common-workflows reconcile interrupted --apply
@@ -248,4 +296,13 @@ Applying recovery can launch newly eligible tasks. If an attempt is still runnin
 uv run common-workflows reconcile interrupted --apply --fail-attempt ATTEMPT_ID
 ```
 
-This records a failure and applies the workflow's failure policy. It does not kill a process or resubmit that task. To rerun it, fork at the affected step or its enclosing parallel group. See the [CLI reference](../cli.md) for the available inspection and recovery commands.
+This records a failure without killing a process or automatically resubmitting
+the task. Once the run has failed, check whether the task is eligible for a
+[manual retry](#inspect-and-retry-manually). Otherwise, fork at the affected
+step or its enclosing parallel group.
+
+A preview describes a point in time. A callback, cancellation or another
+recovery operation can change the run before you apply it. If the attempt
+ID changes, inspect the new attempt before intervening. An old receipt
+cannot complete its replacement, and replaying a callback cannot release
+the same successor twice.

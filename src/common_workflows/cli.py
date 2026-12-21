@@ -2,11 +2,13 @@
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Literal
 
-import click
+import rich_click as click
 from rich.console import Console
+from rich.text import Text
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import api, batch, local, slurm
@@ -19,8 +21,40 @@ from .store import Store
 from .viz import load_view, render_steps
 from .viz_filter import COLUMNS
 
+click.rich_click.TEXT_MARKUP = None
+click.rich_click.SHOW_ARGUMENTS = True
+click.rich_click.GROUP_ARGUMENTS_OPTIONS = True
 
-class Commands(click.Group):
+_STATE_STYLES = {
+    "succeeded": "green",
+    "running": "cyan",
+    "paused": "yellow",
+    "pending": "yellow",
+    "failed": "bold red",
+    "skipped": "yellow",
+    "cancelled": "magenta",
+}
+
+
+def _human(value: str, *, err: bool = False) -> None:
+    """Print operator text with restrained styling and no markup interpolation."""
+    output = Console(stderr=err, markup=False)
+    lines = value.splitlines() or [""]
+    for line in lines:
+        styled = Text(line)
+        states = r"(?<!\S)(succeeded|running|paused|pending|failed|skipped|cancelled)(?!\S)"
+        for match in re.finditer(states, line, re.IGNORECASE):
+            styled.stylize(_STATE_STYLES[match.group().lower()], match.start(), match.end())
+        words = line.lstrip().split(maxsplit=1)
+        if words:
+            first = words[0].lower().rstrip(":")
+            if first in {"warning", "preview", "error"}:
+                start = len(line) - len(line.lstrip())
+                styled.stylize("bold yellow", start, start + len(words[0]))
+        output.print(styled, overflow="ignore", soft_wrap=True)
+
+
+class Commands(click.RichGroup):
     def invoke(self, ctx: click.Context) -> Any:
         try:
             return super().invoke(ctx)
@@ -67,14 +101,14 @@ def main() -> None:
 
 
 def report(run: api.Run) -> None:
-    click.echo(f"{run.status}  {run.id}  {run.directory}")
+    _human(f"{run.status}  {run.id}  {run.directory}")
     for address, result_id in run.results.items():
-        click.echo(f"result  {address}  {result_id}")
+        _human(f"result  {address}  {result_id}")
     info = diagnose(run.directory)
     if run.status != "succeeded" or info.counts.get("failed"):
-        click.echo(render_report(info, problems_only=True), err=True)
+        _human(render_report(info, problems_only=True), err=True)
     if run.status == "running" and any(d.backend == "slurm" for d in info.steps):
-        click.echo("Run reconcile --apply on the submission host to advance the workflow.")
+        _human("Run reconcile --apply on the submission host to advance the workflow.")
         return
     if run.status not in {"succeeded", "paused"}:
         raise click.ClickException(
@@ -164,7 +198,7 @@ def _compact_preview(steps: Steps, warnings: list[str]) -> None:
         for number, candidate in enumerate(arrays, 1)
         for index, address in enumerate(candidate["addresses"])
     }
-    click.echo("Submission preview (dry run, nothing submitted)")
+    _human("Submission preview (dry run, nothing submitted)")
     for address, step in steps.items():
         if not isinstance(step, Task):
             label: str = step.mode
@@ -174,11 +208,11 @@ def _compact_preview(steps: Steps, warnings: list[str]) -> None:
             label = f"Slurm {step.scheduler.name}  {members.get(address, 'single job')}"
         else:
             label = "local Bash"
-        click.echo(f"{address}  {label}")
+        _human(f"{address}  {label}")
     for number, candidate in enumerate(arrays, 1):
-        click.echo(f"Slurm array {number} candidate  {candidate['argument']}")
+        _human(f"Slurm array {number} candidate  {candidate['argument']}")
     for warning in warnings:
-        click.echo(f"Warning: {warning}")
+        _human(f"Warning: {warning}")
 
 
 @main.command()
@@ -319,7 +353,7 @@ def conduct(
             )
         )
         return
-    click.echo("Executing Bash commands. Only use trusted specifications.", err=True)
+    _human("Executing Bash commands. Only use trusted specifications.", err=True)
     report(
         api.conduct(
             workflow,
@@ -387,9 +421,7 @@ def viz(
             click.echo(json.dumps(data))
         else:
             for e in data["events"]:
-                click.echo(
-                    f"{e['timestamp']} {e['address'] or 'run'} {e['state']} {e['detail'] or ''}"
-                )
+                _human(f"{e['timestamp']} {e['address'] or 'run'} {e['state']} {e['detail'] or ''}")
         return
 
     view = load_view(columns, expression, config)
@@ -397,7 +429,7 @@ def viz(
     if view.predicate is None and any(
         r["state"] in {"failed", "skipped"} for r in data["steps"].values()
     ):
-        click.echo(render_report(diagnose(directory), problems_only=True))
+        _human(render_report(diagnose(directory), problems_only=True))
     history = all_attempts(directory) if attempts else None
     Console().print(render_steps(data, view, as_table, history))
 
@@ -411,11 +443,11 @@ def viz(
 def reconcile(directory: Path, apply: bool, jobs: int, fail_attempt: str | None) -> None:
     """Preview recovery. Use --apply to replay receipts and drain pending work."""
     for line in local.reconcile(directory, apply=apply, jobs=jobs, fail_attempt=fail_attempt):
-        click.echo(line)
+        _human(line)
     info = diagnose(directory)
     if apply and (info.status != "succeeded" or info.counts.get("failed")):
-        click.echo(render_report(info, problems_only=True), err=True)
-    click.echo(info.status)
+        _human(render_report(info, problems_only=True), err=True)
+    _human(info.status)
 
 
 @main.command()
@@ -432,7 +464,7 @@ def resume(directory: Path, jobs: int) -> None:
 @run_arg
 def cancel(directory: Path) -> None:
     """Close admission and request termination by the foreground launcher."""
-    click.echo(api.cancel(directory).status)
+    _human(api.cancel(directory).status)
 
 
 @main.command("diagnose")
@@ -470,7 +502,7 @@ def diagnostic_command(
         for event in info.events:
             click.echo(event.model_dump_json())
     else:
-        click.echo(render_report(info, detailed=bool(step or attempt)))
+        _human(render_report(info, detailed=bool(step or attempt)))
 
 
 @main.command()

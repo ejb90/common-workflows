@@ -16,6 +16,24 @@ from .viz_filter import COLUMNS, Predicate, compile_filter
 type Cells = Mapping[str, str | None]
 _DEFAULT_TABLE = ("address", "state", "exit", "attempt", "job_id", "detail")
 _HEADINGS = {"job_id": "Slurm job", "scheduler_state": "Scheduler state"}
+_STATE_STYLES = {
+    "succeeded": "green",
+    "running": "cyan",
+    "paused": "yellow",
+    "pending": "yellow",
+    "failed": "bold red",
+    "skipped": "yellow",
+    "cancelled": "magenta",
+}
+
+
+def _state_text(value: str, state: str | None) -> Text:
+    result = Text(value)
+    if state in _STATE_STYLES and state is not None:
+        start = value.find(state)
+        if start >= 0:
+            result.stylize(_STATE_STYLES[state], start, start + len(state))
+    return result
 
 
 @dataclass(frozen=True)
@@ -111,7 +129,10 @@ def render_steps(
                 entries = selected.get(address, [])
             for entry, cells in entries:
                 fields = [
-                    Text(cells[c] or ("" if c == "detail" and not view.columns else "—"))
+                    _state_text(
+                        cells[c] or ("" if c == "detail" and not view.columns else "—"),
+                        cells["state"] if c == "state" else None,
+                    )
                     for c in columns
                 ]
                 if history is not None:
@@ -125,7 +146,7 @@ def render_steps(
         while parent and parent not in visible:
             visible.add(parent)
             parent = parent.rpartition("/")[0]
-    root = Tree(Text(f"{data['id']}  {data['status']}"))
+    root = Tree(_state_text(f"{data['id']}  {data['status']}", data["status"]))
     nodes = {"": root}
     for address, cells in rows.items():
         if address not in visible:
@@ -139,12 +160,12 @@ def render_steps(
             label = _default_label(name, data["steps"][address])
         if address not in matches:
             label = f"[context] {label}"
-        nodes[address] = nodes[parent].add(Text(label))
+        nodes[address] = nodes[parent].add(_state_text(label, cells["state"]))
         for attempt, values in selected.get(address, []):
             number = f"#{attempt['number']}"
             if view.columns:
                 detail = number + "  " + "  ".join(values[c] or "—" for c in view.columns)
             else:
                 detail = _default_label(number, attempt)
-            nodes[address].add(Text(detail))
+            nodes[address].add(_state_text(detail, values["state"]))
     return root

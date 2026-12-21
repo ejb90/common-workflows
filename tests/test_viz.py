@@ -17,7 +17,7 @@ FILTER = "COMMON_WORKFLOWS_VIZ_FILTER"
 def invoke(*args, error=False):
     result = CliRunner().invoke(main, list(map(str, args)), env={"COLUMNS": "160"})
     if error:
-        assert result.exit_code != 0 and "Error:" in result.output, result.output
+        assert result.exit_code != 0 and "╭─ Error" in result.output, result.output
     else:
         assert result.exit_code == 0, (result.output, result.exception)
     return result.output

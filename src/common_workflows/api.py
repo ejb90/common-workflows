@@ -192,6 +192,7 @@ def validate_database(
             "attempts",
             ".database.json",
             "result-inputs",
+            ".recovery",
         }:
             raise ValueError("Database conflicts with a reserved run path")
     if prior and database.is_relative_to(prior.resolve()):
@@ -324,6 +325,11 @@ def retry(directory: Path, step: str, *, override: Retry | None = None, jobs: in
         if run_row(c)["status"] != "failed" or row["state"] != "failed":
             raise ValueError("Expected a failed task in a failed run")
         meta = retries.metadata(c, row["attempt"])
+        previous_retries = set(
+            c.exec_driver_sql(
+                "SELECT address FROM attempts WHERE number>1 AND final_row IS NULL"
+            ).scalars()
+        )
     ancestors = [a for a in current if step.startswith(a + "/")]
     reopen: list[str] = []
     for a in ancestors:
@@ -338,7 +344,19 @@ def retry(directory: Path, step: str, *, override: Retry | None = None, jobs: in
             if other.rpartition("/")[0] != a or other == branch:
                 continue
             if sibling["state"] == "skipped":
-                reopen.extend(k for k in current if k == other or k.startswith(other + "/"))
+                # A skip can also stop an already staged task or a retry.
+                # Never admit its existing workspace or override implicitly.
+                skipped = [k for k in current if k == other or k.startswith(other + "/")]
+                for k in skipped:
+                    if (
+                        current[k]["state"] != "skipped"
+                        or current[k]["started_ns"]
+                        or k in previous_retries
+                    ):
+                        raise ValueError(
+                            f"Cannot safely reopen {k}: work was staged or retried, fork instead"
+                        )
+                reopen.extend(skipped)
             elif group.mode == "serial" and sibling["ordinal"] > row["ordinal"]:
                 raise ValueError("Downstream work already started, fork instead")
     _validate_evidence(
