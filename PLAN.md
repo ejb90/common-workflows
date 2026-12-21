@@ -18,6 +18,8 @@ single-node Slurm testing.
 Real-site acceptance remains open. Gate 4 and PostgreSQL are deferred.
 The [CLI presentation update](history/cli-presentation.md) uses Rich Click
 throughout the command tree.
+The documentation groups concepts and recipes by topic, with separate
+Python, YAML and CLI references. The README provides a single local demo.
 
 ## Ranked next work
 

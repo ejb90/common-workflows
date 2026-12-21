@@ -9,6 +9,6 @@ A suite is a parallel workflow. Set its concurrency limit and success policy
 using the usual workflow settings. A parameter space can live inside the
 suite template, so every selected model gets the same fixed grid.
 
-See [suite discovery and selection](../reference/index.md#run-a-suite-of-models),
+See [suite discovery and selection](../reference/helpers.md#run-a-suite-of-models),
 [model suite examples](../examples/cookbook.md#model-suites) and
 [the YAML example](../examples/yaml.md#run-a-model-suite).

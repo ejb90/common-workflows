@@ -70,5 +70,5 @@ show two cases in order, `(coarse, 42)` and `(fine, 42)`. The override
 replaces the seed list and keeps the mesh choices and their order.
 
 See [YAML composition](../yaml.md#compose-a-parameter-space) for nesting
-and the [API reference](../../reference/index.md#run-a-parameter-grid) for
+and the [API reference](../../reference/helpers.md#run-a-parameter-grid) for
 bindings and snapshot details.

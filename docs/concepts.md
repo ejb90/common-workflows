@@ -1,26 +1,27 @@
 # Concepts
 
-A workflow arranges tasks and other workflows into a tree. The runner
-stages inputs, executes commands, checks outputs and records decisions in a
-local SQLite database.
+A workflow arranges tasks into a tree. The runner stages files, executes commands,
+checks outputs and records each run in SQLite.
 
 ![From a specification to execution and recorded results](diagrams/overview.svg)
 
-| Concept | Read about |
-| --- | --- |
-| [Workflows](concepts/workflows.md) | Serial and parallel groups, nesting and addresses |
-| [Tasks](concepts/tasks.md) | Commands, working directories and attempts |
-| [Inputs](concepts/inputs.md) | Staging external files and results from earlier steps |
-| [Outputs](concepts/outputs.md) | Completion checks and artifact evidence |
-| [Archives](concepts/archives.md) | Keep verified outputs with checksums and provenance |
-| [Parameterisation](concepts/parameterisation.md) | Expand a task into a list of choices |
-| [Parameter spaces](concepts/parameter-spaces.md) | Run one task or workflow across a static grid |
-| [Model suites](concepts/suites.md) | Apply one workflow across selected model directories |
-| [Database access](concepts/database.md) | Where SQLite lives and how processes access it |
-| [Mediation and policies](concepts/mediation.md) | How completion releases the next work |
-| [Schedulers](concepts/schedulers.md) | Local execution, Slurm jobs and arrays |
-| [Runs and restarts](concepts/restarts.md) | Pause, resume and fork a run |
+## Basics
 
-The diagrams describe the current implementation. Planned extensions are
-recorded in [the delivery plan](https://github.com/ejb90/common-workflows/blob/main/PLAN.md).
-See the [examples](examples/cookbook.md) for complete Python and YAML workflows.
+- [Steps, tasks, and workflows](concepts/workflows.md) explains serial and parallel groups, reusable definitions and stable step addresses.
+- [Tasks and attempts](concepts/tasks.md) covers Bash commands and working directories.
+- [Runs and restarts](concepts/restarts.md) distinguishes pausing, retrying and forking.
+
+## Step and run settings
+
+- [Inputs](concepts/inputs.md) explains how files reach a step. [Outputs](concepts/outputs.md) explains how the runner verifies its work.
+- [Schedulers](concepts/schedulers.md) covers local execution, Slurm jobs and arrays.
+- [Execution policies](concepts/mediation.md) determine which work can start and when a group succeeds.
+- [Published results](concepts/results.md) let later runs reuse verified files by ID. [Archives](concepts/archives.md) preserve outputs in a separate location.
+- [Run database](concepts/database.md) covers SQLite, which records what happened in each run.
+
+## Workflow helpers
+
+- [Model suites](concepts/suites.md) apply one workflow across selected model directories.
+- [Parameter choices](concepts/parameterisation.md) build cases from an explicit list. [Parameter grids](concepts/parameter-spaces.md) combine named axes.
+
+See [Examples](examples/cookbook.md) for complete Python and YAML workflows.

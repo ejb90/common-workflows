@@ -54,7 +54,7 @@ See the [scheduled archive example](../examples/cookbook/runs/archive-step.md).
 
 ## Archive a stored result
 
-A published [simulation result](restarts.md#simulation-results) can be archived
+A published [simulation result](results.md) can be archived
 by ID from its local result store, even after the producing run directory is
 gone. Select artifacts by their published names, such as `checkpoint`, and the
 archive retains their stored relative paths, such as `restart.dump`.

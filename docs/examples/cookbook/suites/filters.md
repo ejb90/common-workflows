@@ -72,7 +72,7 @@ fine resolution but lacks the production tag, so only two tasks run.
 
 The name and keyword groups normally both have to match. Here
 `filter_logic="or"` lets either group qualify a model. See the
-[selection rules](../../../reference/index.md#discovery-and-selection)
+[selection rules](../../../reference/helpers.md#discovery-and-selection)
 or [stage inputs from a separate data directory](external.md).
 
 

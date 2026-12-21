@@ -1,4 +1,4 @@
-# YAML workflows
+# YAML specifications
 
 The example below runs two calculations in parallel, then adds their results.
 Change one calculation in a second file to run a variation without copying the
@@ -123,7 +123,7 @@ there and place the consumer in a later serial stage, as in `demo/total`.
 
 ## Check a specification
 
-Use [`conduct --dry-run`](../cli.md#conduct) before launching. The CLI and
+Use [`conduct --dry-run`](../reference/cli/start.md#conduct) before launching. The CLI and
 Python API use the same workflow models. You can inspect the effective
 directories and declaring files in Python without running Bash.
 

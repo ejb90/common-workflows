@@ -43,63 +43,79 @@ theme:
 extra_css:
   - stylesheets/extra.css
 nav:
-  - Home: index.md
+  - Intro: index.md
   - Quickstart: quickstart.md
   - Concepts:
       - concepts.md
-      - Workflows: concepts/workflows.md
-      - Tasks: concepts/tasks.md
-      - Inputs: concepts/inputs.md
-      - Outputs: concepts/outputs.md
-      - Archives: concepts/archives.md
-      - Parameterisation: concepts/parameterisation.md
-      - Parameter spaces: concepts/parameter-spaces.md
-      - Model suites: concepts/suites.md
-      - Database access: concepts/database.md
-      - Mediation and policies: concepts/mediation.md
-      - Schedulers: concepts/schedulers.md
-      - Runs and restarts: concepts/restarts.md
-  - Command line: cli.md
+      - Basics:
+          - Steps, tasks, and workflows: concepts/workflows.md
+          - Tasks and attempts: concepts/tasks.md
+          - Runs and restarts: concepts/restarts.md
+      - Step and run settings:
+          - Inputs: concepts/inputs.md
+          - Outputs: concepts/outputs.md
+          - Schedulers: concepts/schedulers.md
+          - Execution policies: concepts/mediation.md
+          - Published results: concepts/results.md
+          - Archives: concepts/archives.md
+          - Run database: concepts/database.md
+      - Workflow helpers:
+          - Model suites: concepts/suites.md
+          - Parameter choices: concepts/parameterisation.md
+          - Parameter grids: concepts/parameter-spaces.md
   - Examples:
       - examples/cookbook.md
-      - Workflow structure:
+      - Build a workflow:
+          - Run a task from Python: examples/first-python.md
           - Serial pipelines: examples/cookbook/serial.md
           - Independent parallel tasks: examples/cookbook/parallel.md
-          - Run a parameter grid: examples/cookbook/grid.md
           - Nested workflows: examples/cookbook/nested.md
           - Collect parallel results: examples/cookbook/join.md
-      - Slurm arrays:
-          - Preview an array: examples/cookbook/slurm/arrays.md
-      - Model suites:
-          - Run your first suite: examples/cookbook/suites/first.md
-          - Find and select models:
+          - Reusable tasks and timeouts: examples/cookbook/reuse.md
+      - Configure and validate a run:
+          - Stage and check files: examples/cookbook/file-contracts.md
+          - Output checks and failure: examples/cookbook/checks.md
+          - Partial success: examples/cookbook/partial.md
+          - Inputs and outputs guide: guides/files.md
+      - Run many cases:
+          - Run a parameter grid: examples/cookbook/grid.md
+          - Model suites:
+              - Run your first suite: examples/cookbook/suites/first.md
               - Search multiple directories: examples/cookbook/suites/discovery.md
               - Combine names and keywords: examples/cookbook/suites/filters.md
-          - Inputs and results:
               - External data: examples/cookbook/suites/external.md
               - Files between model tasks: examples/cookbook/suites/pipeline.md
               - Pause and combine results: examples/cookbook/suites/restart.md
-      - Files and execution policies:
-          - Stage and check files: examples/cookbook/file-contracts.md
-          - Output checks and failure: examples/cookbook/checks.md
-          - Reusable tasks and timeouts: examples/cookbook/reuse.md
-          - Partial success: examples/cookbook/partial.md
-      - Run history and recovery:
-          - Separate SQLite file: examples/cookbook/runs/database.md
+      - Run on Slurm:
+          - Preview an array: examples/cookbook/slurm/arrays.md
+          - Slurm pilot: guides/slurm.md
+      - Recover or reuse work:
+          - Pause and resume: examples/cookbook/restart.md
+          - Retry from a checkpoint: examples/cookbook/runs/retry.md
+          - Fork from a verified result: examples/cookbook/runs/fork.md
+          - Continue a simulation from a result ID: examples/cookbook/runs/results.md
           - Archive verified outputs: examples/cookbook/runs/archive.md
           - Schedule an archive step: examples/cookbook/runs/archive-step.md
-          - Retry from a checkpoint: examples/cookbook/runs/retry.md
-          - Pause and resume: examples/cookbook/restart.md
-          - Continue a simulation from a result ID: examples/cookbook/runs/results.md
-          - Fork from a verified result: examples/cookbook/runs/fork.md
-  - Guides:
-      - Slurm pilot: guides/slurm.md
-      - YAML composition: examples/yaml.md
-      - Inputs and outputs: guides/files.md
-      - Restart and recovery: guides/recovery.md
-      - Development: guides/development.md
-  - API reference: reference/index.md
-  - Contributing: https://ejb90.github.io/common-tools/contributing/
+          - Separate SQLite file: examples/cookbook/runs/database.md
+          - Recovery guide: guides/recovery.md
+  - Reference:
+      - Python API:
+          - reference/index.md
+          - Workflow models: reference/models.md
+          - Workflow helpers: reference/helpers.md
+          - Run operations: reference/runs.md
+          - Results and archives: reference/results.md
+      - YAML specifications: examples/yaml.md
+      - Command line:
+          - cli.md
+          - Start a run: reference/cli/start.md
+          - Inspect a run: reference/cli/inspect.md
+          - Control a run: reference/cli/control.md
+  - Contributing:
+      - contributing.md
+      - Development setup and checks: guides/development.md
+      - Writing examples and docs: guides/writing-docs.md
+      - Testing Slurm: guides/slurm-testing.md
 
 plugins:
   - search

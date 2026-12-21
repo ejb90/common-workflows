@@ -1,4 +1,4 @@
-# Database access
+# Run database
 
 SQLite stores the run snapshot, occurrences, attempts, claims and event
 history. The submission host owns the database on a local filesystem.

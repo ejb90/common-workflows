@@ -8,32 +8,9 @@ From the repository root, use [uv](https://docs.astral.sh/uv/), Python 3.12–3.
 uv sync --locked
 ```
 
-## Start with Python
+<a id="add-a-parallel-stage"></a>
 
-Save this as `first.py` and run `uv run python first.py`. It creates a task, tells the launcher which output to check and reads the result from the run's working directory.
-
-```python
-from pathlib import Path
-
-from common_workflows import Output, Task, Workflow, conduct
-
-square = Task(
-    name="square",
-    commands=["x=3", 'echo "$((x * x))" > square.txt'],
-    outputs=[Output(path=Path("square.txt"), min_size=1)],
-)
-run = conduct(Workflow(name="first", tasks=[square]))
-print(run.status, run.directory)
-assert run.status == "succeeded"
-
-answer = run.directory / "work/first/square/square.txt"
-print(answer.read_text().strip())
-assert answer.read_text().strip() == "9"
-```
-
-Both commands run in the same Bash session, so the second can use `x`. With no directory argument, `conduct` chooses a unique path under `.common-workflows/`. The output check confirms that the file has content. The Python assertion checks the numerical result.
-
-## Add a parallel stage
+## Preview and run
 
 The bundled `examples/local.yaml` has two square tasks and a final task that reads both files. Its root workflow runs serially. The group called `squares` runs its children in parallel.
 
@@ -67,13 +44,6 @@ uv run common-workflows viz demo --timeline
 
 Look for `13` in the answer file. In the timeline, both square tasks should succeed before `total` starts. Their own completion order can vary.
 
-## Change one case
+<a id="start-with-python"></a><a id="change-one-case"></a>
 
-The overlay replaces the commands for `right` so it squares 4. Run the two files together in a fresh directory.
-
-```sh
-uv run common-workflows conduct examples/local.yaml examples/override.yaml --directory changed
-cat changed/work/demo/total/answer.txt
-```
-
-The new answer is `20`. The original run still contains `13`. Read the [YAML files side by side](examples/yaml.md), [build a nested workflow](examples/cookbook/nested.md) or [reuse completed work](guides/recovery.md).
+Next, [run a task from Python](examples/first-python.md), [build a nested workflow](examples/cookbook/nested.md) or [layer settings over the YAML example](examples/yaml.md#change-one-task).

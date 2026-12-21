@@ -9,7 +9,7 @@ Submit independent tasks as a Slurm array, then combine their results in a separ
 
 ## Test locally with Docker
 
-From the checkout root, run `bash integration/slurm/run.sh` to build a disposable Slurm installation and exercise submission, arrays, accounting, cancellation and timeout. This launches real jobs inside the test container. The controller and worker share one filesystem. For an interactive shell and repeated tests against the same controller, follow [Keep Slurm running while editing](development.md#keep-slurm-running-while-editing). See `integration/slurm/README.md` for limitations.
+From the checkout root, run `bash integration/slurm/run.sh` to build a disposable Slurm installation and exercise submission, arrays, accounting, cancellation and timeout. This launches real jobs inside the test container. The controller and worker share one filesystem. For an interactive shell and repeated tests against the same controller, follow [Keep Slurm running while editing](slurm-testing.md#keep-slurm-running-while-editing). See `integration/slurm/README.md` for limitations.
 
 ## Preview a three-element array
 

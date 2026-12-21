@@ -1,6 +1,7 @@
-# Workflows
+# Steps, tasks, and workflows
 
-A `Workflow` groups tasks and other workflows. A serial group releases its
+A `Step` is the shared model for tasks and workflows. A [task](tasks.md)
+is an executable leaf, and a `Workflow` groups tasks and other workflows. A serial group releases its
 children in order. A parallel group makes independent children eligible
 together, subject to its `max_parallel` limit.
 
@@ -8,7 +9,9 @@ together, subject to its `max_parallel` limit.
 
 In this example each case is serial. The coarse solve can start while the
 fine mesh is still running. The report waits for the whole cases group.
-See [mediation](mediation.md) for failure and success rules.
+After a step finishes, the mediator records its outcome, evaluates its parent and
+releases eligible work. See [execution policies](mediation.md) for the failure
+and success rules that guide those decisions.
 
 ## Definitions and occurrences
 

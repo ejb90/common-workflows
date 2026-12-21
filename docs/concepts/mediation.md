@@ -1,4 +1,4 @@
-# Mediation and policies
+# Execution policies
 
 The mediator records a result, evaluates the parent and releases eligible
 work. It repeats this up the tree when a group settles. Decisions are

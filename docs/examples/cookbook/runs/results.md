@@ -121,5 +121,5 @@ different IDs. Keep the result store when moving or retiring run directories.
 To start a fresh frame history, specify `artifacts=["checkpoint"]` in
 `Restart` or `artifacts: [checkpoint]` under `restart` in the YAML layer.
 The solver still receives the previous checkpoint and the input increment.
-See [simulation results](../../../concepts/restarts.md#simulation-results)
+See [simulation results](../../../concepts/results.md)
 for input overrides and verification.

@@ -85,7 +85,7 @@ initial task definition, including its original inputs and commands.
 
 ### Inspect and retry manually
 
-Use [`viz --attempts` and `diagnose --attempt`](../cli.md#retry) to check
+Use [`viz --attempts` and `diagnose --attempt`](../reference/cli/control.md#retry) to check
 prior work before requesting another attempt. The current task uses its
 normal working directory. Earlier workspaces move to
 `attempts/<id>/work`, with checkpoint copies under
@@ -104,7 +104,7 @@ If downstream work already started, [fork](#fork-from-a-step) instead.
 Use a fork for older runs whose databases lack the `attempts` table.
 You can still inspect the recorded attempt in those runs.
 For an independent workflow consuming a successful result, use a
-[result ID](../concepts/restarts.md#simulation-results).
+[result ID](../concepts/results.md).
 
 ### Retry several failed parallel tasks
 

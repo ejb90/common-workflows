@@ -28,4 +28,5 @@ the exit code and the verification detail. The [file contract example](../exampl
 combines size, text and timestamp checks. The [failure example](../examples/cookbook/checks.md)
 shows how to diagnose a missing completion marker.
 
-See [archives](archives.md) for publishing verified outputs.
+Use [published results](results.md) to reuse verified files by ID in another run.
+Use [archives](archives.md) to package verified outputs for storage.
