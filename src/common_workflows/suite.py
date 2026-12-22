@@ -34,7 +34,7 @@ def _bind(
             return item.model_copy(update={"producer": target + item.producer[len(source) :]})
         return item
 
-    step.inputs[:] = [rebase(item) for item in step.inputs]
+    step.inputs[:] = [rebase(item) if isinstance(item, Input) else item for item in step.inputs]
     if isinstance(step, Task) and step.retry and step.retry.inputs:
         step.retry.inputs[:] = [
             rebase(item) if isinstance(item, Input) else item for item in step.retry.inputs

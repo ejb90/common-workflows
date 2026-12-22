@@ -23,7 +23,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 docs = ["mkdocs>=1.6,<2", "mkdocs-material>=9.8,<10", "mkdocstrings[python]>=1.0.8,<2"]
-dev = ["pytest>=8", "hypothesis", "ruff>=0.14,<1", "ty>=1.1,<2", "types-PyYAML"]
+dev = ["pytest-cov>=7,<8", "pytest>=8", "hypothesis", "ruff>=0.14,<1", "ty>=1.1,<2", "types-PyYAML"]
 nox = ["nox>=2026.10.20,<2027"]
 
 [tool.hatch.build.targets.sdist]

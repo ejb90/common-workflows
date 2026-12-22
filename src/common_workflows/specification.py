@@ -1,5 +1,10 @@
 """Safe composition of trusted YAML workflow specifications."""
 
+import os
+import re
+import shlex
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
 
@@ -11,6 +16,7 @@ from .models import (
     MAX_STEPS,
     Archive,
     BashScheduler,
+    Iterator,
     Scheduler,
     SlurmScheduler,
     Task,
@@ -22,6 +28,9 @@ from .suite import Suite
 
 type Mapping = dict[str, Any]
 _TAG = "tag:yaml.org,2002:"
+_REFERENCE = re.compile(r"^cfg(?:\.[A-Za-z_][A-Za-z_0-9-]*)+$")
+_TOKEN = re.compile(r"\{\{\{\{|\}\}\}\}|\{\{.*?\}\}", re.DOTALL)
+_MAX_RENDERED = 1_000_000
 
 
 class SuiteFilters(TypedDict, total=False):
@@ -29,6 +38,13 @@ class SuiteFilters(TypedDict, total=False):
     keywords: list[str]
     keyword_logic: Literal["and", "or"]
     filter_logic: Literal["and", "or"]
+
+
+@dataclass
+class SpecificationMetadata:
+    cfg: Mapping = dataclass_field(default_factory=dict)
+    config_references: dict[str, list[str]] = dataclass_field(default_factory=dict)
+    has_cfg: bool = False
 
 
 def _mapping(value: object, where: str) -> Mapping:
@@ -82,7 +98,8 @@ def _parse_yaml(text: str, path: Path, *, bind_inputs: bool = True) -> Mapping:
                     ):
                         if not item["source"].strip():
                             raise ValueError("input source cannot be empty")
-                        item["source"] = str(path.parent / item["source"])
+                        if "{{" not in item["source"]:
+                            item["source"] = str(path.parent / item["source"])
             if rebase:
                 directories = result.get("directories")
                 if isinstance(directories, list):
@@ -90,7 +107,8 @@ def _parse_yaml(text: str, path: Path, *, bind_inputs: bool = True) -> Mapping:
                         if isinstance(directory, str):
                             if not directory.strip():
                                 raise ValueError("suite directory cannot be empty")
-                            directories[index] = str(path.parent / directory)
+                            if "{{" not in directory:
+                                directories[index] = str(path.parent / directory)
             return result
         if isinstance(node, SequenceNode) and node.tag == _TAG + "seq":
             return [visit(child, depth + 1, location, rebase) for child in node.value]
@@ -148,9 +166,171 @@ def _merge(
                     if isinstance(value, str):
                         if not value.strip():
                             raise ValueError("database path cannot be empty")
-                        value = str(path.parent / value)
+                        if "{{" not in value:
+                            value = str(path.parent / value)
             target[key] = value
             origins[location] = str(path)
+
+
+def _interpolate(
+    data: Mapping, origins: dict[str, str], metadata: SpecificationMetadata
+) -> Mapping:
+    """Resolve the deliberately small cfg expression language on the host."""
+    cfg = _mapping(data.get("cfg", {}), "cfg")
+    resolved: dict[tuple[str, ...], Any] = {}
+    active: set[tuple[str, ...]] = set()
+
+    def origin(parts: tuple[str, ...]) -> str:
+        for size in range(len(parts), 0, -1):
+            key = _origin_key(parts[:size])
+            found = origins.get(key)
+            if found is not None:
+                return found
+            for field, source in origins.items():
+                if field.startswith(key + "."):
+                    return source
+        return "<unknown file>"
+
+    def fail(parts: tuple[str, ...], reason: str) -> ValueError:
+        return ValueError(f"{origin(parts)}: {_origin_key(parts)}: {reason}")
+
+    def config(parts: tuple[str, ...], depth: int, site: tuple[str, ...] | None = None) -> Any:
+        if depth > 2 * MAX_DEPTH + 10:
+            raise fail(("cfg", *parts), "configuration reference depth limit exceeded")
+        if parts in active:
+            raise fail(("cfg", *parts), "cyclic configuration reference")
+        if parts in resolved:
+            return resolved[parts]
+        value: Any = cfg
+        for part in parts:
+            if not isinstance(value, dict) or part not in value:
+                raise fail(
+                    site or ("cfg", *parts), f"missing configuration key cfg.{'.'.join(parts)}"
+                )
+            value = value[part]
+        active.add(parts)
+        try:
+            result = render(value, ("cfg", *parts), depth + 1)
+            resolved[parts] = result
+            return result
+        finally:
+            active.remove(parts)
+
+    def scalar(value: Any, parts: tuple[str, ...]) -> str:
+        if not isinstance(value, (str, int, float, bool)):
+            raise fail(parts, "configuration reference must be a scalar")
+        result = str(value)
+        if len(result) > _MAX_RENDERED:
+            raise fail(parts, "rendered value exceeds size limit")
+        return result
+
+    def expression(token: str, parts: tuple[str, ...], depth: int) -> tuple[Any, bool]:
+        pieces = [piece.strip() for piece in token[2:-2].split("|")]
+        if len(pieces) > 2 or not _REFERENCE.fullmatch(pieces[0]):
+            raise fail(parts, f"unsupported configuration expression {token!r}")
+        if len(pieces) == 2 and pieces[1] != "shquote":
+            raise fail(parts, f"unsupported configuration expression {token!r}")
+        value = config(tuple(pieces[0].split(".")[1:]), depth + 1, parts)
+        if parts[:1] != ("cfg",):
+            metadata.config_references.setdefault(_origin_key(parts), []).append(pieces[0])
+        if len(pieces) == 2:
+            if "commands" not in parts:
+                raise fail(parts, "shquote is supported only in commands")
+            return shlex.quote(scalar(value, parts)), True
+        return value, False
+
+    def string(value: str, parts: tuple[str, ...], depth: int) -> Any:
+        matches = list(_TOKEN.finditer(value))
+        if not matches:
+            if "{{" in value or "}}" in value:
+                raise fail(parts, "unclosed or unsupported configuration marker")
+            return value
+        fragments: list[str] = []
+        only_reference: Any = None
+        for index, match in enumerate(matches):
+            gap = value[(matches[index - 1].end() if index else 0) : match.start()]
+            if "{{" in gap or "}}" in gap:
+                raise fail(parts, "unclosed or unsupported configuration marker")
+            fragments.append(gap)
+            token = match.group()
+            if token == "{{{{":
+                fragments.append("{{")
+            elif token == "}}}}":
+                fragments.append("}}")
+            else:
+                item, quoted = expression(token, parts, depth)
+                if len(matches) == 1 and match.span() == (0, len(value)) and not quoted:
+                    only_reference = item
+                fragments.append(scalar(item, parts))
+        tail = value[matches[-1].end() :]
+        if "{{" in tail or "}}" in tail:
+            raise fail(parts, "unclosed or unsupported configuration marker")
+        fragments.append(tail)
+        if only_reference is not None:
+            return only_reference
+        result = "".join(fragments)
+        if len(result) > _MAX_RENDERED:
+            raise fail(parts, "rendered value exceeds size limit")
+        return result
+
+    def render(value: Any, parts: tuple[str, ...], depth: int) -> Any:
+        if depth > 2 * MAX_DEPTH + 10:
+            raise fail(parts, "configuration traversal depth limit exceeded")
+        if isinstance(value, str):
+            return string(value, parts, depth)
+        if isinstance(value, list):
+            return [
+                render(item, (*parts, str(index)), depth + 1) for index, item in enumerate(value)
+            ]
+        if isinstance(value, dict):
+            if parts[:1] == ("cfg",) and "$env" in value:
+                if len(value) != 1 or not isinstance(value["$env"], str):
+                    raise fail(parts, "environment value must contain only $env: NAME")
+                name = value["$env"]
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
+                    raise fail(parts, "invalid environment variable name")
+                if name not in os.environ:
+                    raise fail(parts, f"environment variable {name!r} is unset")
+                captured = os.environ[name]
+                if len(captured) > _MAX_RENDERED:
+                    raise fail(parts, "environment value exceeds size limit")
+                return captured
+            return {key: render(item, (*parts, key), depth + 1) for key, item in value.items()}
+        return value
+
+    for key in cfg:
+        config((key,), 0)
+    metadata.has_cfg = "cfg" in data
+    metadata.cfg = {key: resolved[(key,)] for key in cfg}
+    result = {key: render(value, (key,), 0) for key, value in data.items() if key != "cfg"}
+
+    def rebase(raw: Any, value: Any, parts: tuple[str, ...]) -> Any:
+        if isinstance(raw, str) and "{{" in raw and isinstance(value, str):
+            is_source = len(parts) >= 3 and parts[-3] == "inputs" and parts[-1] == "source"
+            is_directory = len(parts) >= 2 and parts[-2] == "directories"
+            is_database = len(parts) >= 2 and parts[-2:] == ("database", "path")
+            if is_source or is_directory or is_database:
+                declared = origin(parts)
+                if declared != "<unknown file>":
+                    return str(Path(declared).parent / value)
+        if isinstance(raw, dict) and isinstance(value, dict):
+            return {
+                key: (
+                    value[key]
+                    if key == "source" and "producer" in raw
+                    else rebase(item, value[key], (*parts, key))
+                )
+                for key, item in raw.items()
+                if key in value
+            }
+        if isinstance(raw, list) and isinstance(value, list):
+            return [
+                rebase(item, rendered, (*parts, str(index)))
+                for index, (item, rendered) in enumerate(zip(raw, value, strict=True))
+            ]
+        return value
+
+    return rebase({key: value for key, value in data.items() if key != "cfg"}, result, ())
 
 
 def _scheduler(data: Mapping) -> Scheduler:
@@ -168,7 +348,9 @@ def _expand(
     python_path: Path | None,
 ) -> Workflow:
     root_keys = {"workflow", "suite", "parameter_space"}
-    unknown = data.keys() - ({"archives", "schedulers", "tasks", "workflows", "suites"} | root_keys)
+    unknown = data.keys() - (
+        {"archives", "schedulers", "tasks", "workflows", "suites", "iterators"} | root_keys
+    )
     if unknown:
         raise ValueError(f"unknown sections: {sorted(unknown)}")
     archives = {
@@ -190,15 +372,19 @@ def _expand(
     tasks = _mapping(data.get("tasks", {}), "tasks")
     groups = _mapping(data.get("workflows", {}), "workflows")
     suites = _mapping(data.get("suites", {}), "suites")
-    if overlap := (tasks.keys() & groups.keys()) | ((tasks.keys() | groups.keys()) & suites.keys()):
-        raise ValueError(f"ambiguous references: {sorted(overlap)}")
+    iterators = _mapping(data.get("iterators", {}), "iterators")
+    sections = {"tasks": tasks, "workflows": groups, "suites": suites, "iterators": iterators}
+    section_for: dict[str, str] = {}
+    for section, definitions in sections.items():
+        if overlap := definitions.keys() & section_for.keys():
+            raise ValueError(f"ambiguous references: {sorted(overlap)}")
+        section_for.update(dict.fromkeys(definitions, section))
     roots = data.keys() & root_keys
     if len(roots) != 1:
         raise ValueError(
             "specification requires exactly one workflow, suite or parameter_space root"
         )
     root = roots.pop()
-    templates = tasks | groups | suites
     visited: set[str] = set()
     remaining = MAX_STEPS
     has_suite = False
@@ -228,6 +414,7 @@ def _expand(
             raise ValueError("workflow expansion limit exceeded")
 
         workflow = kind == "workflow" or "tasks" in fields
+        iterator = "body" in fields
         suite = kind == "suite"
         if "ref" in fields:
             if kind == "parameter_space":
@@ -235,16 +422,17 @@ def _expand(
             ref = fields.pop("ref")
             if fields.keys() - {"key"}:
                 raise ValueError("only key can override a step reference")
-            if not isinstance(ref, str) or ref not in templates:
+            if not isinstance(ref, str) or ref not in section_for:
                 raise ValueError(f"unknown step reference {ref!r}")
             if ref in stack:
                 raise ValueError(f"recursive workflow: {' -> '.join((*stack, ref))}")
             stack = (*stack, ref)
             visited.add(ref)
-            fields = {"name": ref, **_mapping(templates[ref], ref), **fields}
-            workflow = ref in groups
-            suite = ref in suites
-            section = "workflows" if workflow else "suites" if suite else "tasks"
+            section = section_for[ref]
+            fields = {"name": ref, **_mapping(sections[section][ref], ref), **fields}
+            workflow = section == "workflows"
+            suite = section == "suites"
+            iterator = section == "iterators"
             location = (section, ref)
             if kind == "workflow" and not workflow:
                 raise ValueError("expected a workflow reference")
@@ -273,6 +461,11 @@ def _expand(
             elif profile is not None:
                 options["scheduler"] = _scheduler(_mapping(profile, "scheduler"))
 
+        if iterator:
+            fields["body"] = build(
+                fields.get("body"), stack, depth + 1, location=(*location, "body")
+            )
+            return Iterator.model_validate(fields)
         if kind == "parameter_space":
             fields["template"] = build(
                 fields.get("template"), stack, depth + 1, location=(*location, "template")
@@ -324,7 +517,7 @@ def _expand(
         raise ValueError("model selection options require a suite")
     resolve(result)
     suite_filters = None
-    for name in templates:
+    for name in section_for:
         if name not in visited:
             has_suite = False
             unused = build(name)
@@ -335,7 +528,10 @@ def _expand(
 
 
 def load_spec(
-    *paths: Path, suite_filters: SuiteFilters | None = None, python: str | None = None
+    *paths: Path,
+    suite_filters: SuiteFilters | None = None,
+    python: str | None = None,
+    metadata: SpecificationMetadata | None = None,
 ) -> tuple[Workflow, dict[str, str]]:
     """Overlay YAML layers on an optional Python definition and return field origins.
 
@@ -359,4 +555,10 @@ def load_spec(
             _merge(data, _read(path), origins, path)
         except (OSError, yaml.YAMLError, ValueError, RecursionError, LookupError) as exc:
             raise ValueError(f"{path}: {exc}") from exc
-    return _expand(data, suite_filters, origins, python_path), origins
+    details = metadata if metadata is not None else SpecificationMetadata()
+    details.cfg = {}
+    details.config_references = {}
+    details.has_cfg = False
+    return _expand(
+        _interpolate(data, origins, details), suite_filters, origins, python_path
+    ), origins

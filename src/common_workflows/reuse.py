@@ -1,5 +1,6 @@
 """Bridge immutable results and per-attempt workspaces on the submission host."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from sqlalchemy import Connection
 
 from .engine import Steps
 from .files import _copy, _directory, _fingerprint, _within, check_inputs, stage
-from .models import Task, Workflow, _disjoint
+from .models import IteratorInput, Task, Workflow, _disjoint
 from .results import LocalResultStore, ResultStore, SimulationResult, artifact
 from .store import Row, Store, run_row
 
@@ -42,6 +43,7 @@ def prepare(
     validate_only: bool = False,
     reused: bool = False,
     capture: Path | None = None,
+    candidate: bytes | None = None,
 ) -> dict[str, str]:
     """Verify or stage ordinary inputs, inherited inputs and writable restart artifacts."""
     evidence = (
@@ -50,6 +52,29 @@ def prepare(
         else stage(address, steps, workspace, checks)
     )
     task = steps[address]
+    for item in task.inputs:
+        if not isinstance(item, IteratorInput):
+            continue
+        if candidate is None:
+            raise ValueError("Iterator input requires a committed candidate")
+        target = _within(_directory(task, workspace), item.destination)
+        digest = hashlib.sha256(candidate).hexdigest()
+        if not validate_only:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(candidate)
+        if _fingerprint(target) != digest:
+            raise ValueError("Staged iterator candidate changed")
+        evidence[str(item.destination)] = digest
+        if checks is not None:
+            checks.append(
+                {
+                    "path": str(item.destination),
+                    "mode": "candidate",
+                    "status": "passed",
+                    "sha256": digest,
+                }
+            )
     if not isinstance(task, Task) or not (task.restart or task.result):
         return evidence
     directory = _directory(task, workspace)

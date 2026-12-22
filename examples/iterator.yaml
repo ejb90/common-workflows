@@ -1,0 +1,39 @@
+tasks:
+  mesh:
+    commands: ["echo 1 > mesh.txt"]
+    outputs: [{path: mesh.txt}]
+  code:
+    inputs:
+      - {from_iterator: candidate, destination: candidate.json}
+      - {producer: mesh, source: mesh.txt}
+    commands:
+      - >-
+        python3 -c 'import json;
+        from pathlib import Path;
+        x = json.loads(Path("candidate.json").read_text())["parameters"]["x"];
+        scale = float(Path("mesh.txt").read_text());
+        Path("response.txt").write_text(str(scale * x * x))'
+    outputs: [{path: response.txt}]
+  analysis:
+    inputs: [{producer: code, source: response.txt}]
+    commands:
+      - >-
+        python3 -c 'import json;
+        from pathlib import Path;
+        response = float(Path("response.txt").read_text());
+        Path("metrics.json").write_text(json.dumps(dict(version=1, measurements=dict(response=response))))'
+    outputs: [{path: metrics.json}]
+workflows:
+  simulation:
+    tasks: [mesh, code, analysis]
+iterators:
+  fit:
+    body: simulation
+    observation: {producer: analysis, source: metrics.json, measurement: response}
+    strategy: {method: bisection, parameter: x, lower: 0, upper: 4, target: 9, atol: 0.000001}
+    max_evaluations: 4
+    final_files:
+      best.txt: {producer: code, source: response.txt}
+workflow:
+  name: study
+  tasks: [fit]

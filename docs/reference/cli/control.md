@@ -65,7 +65,9 @@ common-workflows viz runs/repeated --table
 
 ## mediate
 
-The local Bash wrapper calls this command automatically. Slurm tasks require `reconcile --apply` to check scheduler evidence. To replay one saved exit
+The local Bash wrapper calls this command automatically. Slurm tasks use
+`reconcile --apply` or [automatic mediation](../../guides/slurm.md#automatic-mediation)
+to check scheduler evidence. To replay one saved local exit
 receipt manually, use the **attempt ID** of a launched task from `viz`.
 For example, set `ATTEMPT` to the ID for `demo/total` before running this
 command.

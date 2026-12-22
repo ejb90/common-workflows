@@ -9,13 +9,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
-from . import batch, checkpoints, retries, slurm
+from . import batch, checkpoints, journal, retries, slurm
 from .archiving import archive_result as archive_result
 from .engine import TERMINAL, Steps, boundary
 from .files import _fingerprint, _within, copy_reused, verify
 from .local import drain
-from .models import Database, Retry, Task, Workflow, resolve, warnings_for
+from .models import Database, Iterator, IteratorInput, Retry, Task, Workflow, resolve, warnings_for
 from .reuse import prepare, published, repository
+from .specification import SpecificationMetadata
 from .store import Row, Store, record, rows, run_row, update, uses_slurm
 
 
@@ -33,6 +34,8 @@ def inspect_run(directory: Path) -> Row:
         result = run_row(c)
         result.pop("snapshot")
         result["steps"] = rows(c)
+        if db.dynamic:
+            result["iterations"] = journal.entries(c)
         result["events"] = [
             dict(r) for r in c.exec_driver_sql("SELECT * FROM events ORDER BY seq").mappings()
         ]
@@ -65,6 +68,11 @@ def _validate_evidence(db: Store, current: dict[str, Row], addresses: list[str])
     with db.read() as c:
         results = published(c)
         effective = db.execution(c)
+        candidates = {
+            a: journal.payload(c, a, effective)
+            for a in addresses
+            if any(isinstance(item, IteratorInput) for item in effective[a].inputs)
+        }
         sources: dict[str, str] = (
             dict(
                 c.exec_driver_sql(
@@ -80,7 +88,9 @@ def _validate_evidence(db: Store, current: dict[str, Row], addresses: list[str])
         try:
             if a in results:
                 repository(db.steps).verify(results[a])
-            inputs = prepare(a, effective, db.workspace, validate_only=True)
+            inputs = prepare(
+                a, effective, db.workspace, validate_only=True, candidate=candidates.get(a)
+            )
             inputs.update(_checkpoint_inputs(db, sources.get(r["attempt"], "{}")))
             if inputs != json.loads(r["inputs"]):
                 raise ValueError("inputs changed")
@@ -96,7 +106,7 @@ def _validate_evidence(db: Store, current: dict[str, Row], addresses: list[str])
 
 def validate_reuse(old: Store, steps: Steps, start: str) -> dict[str, Row]:
     before = boundary(steps, start)
-    if boundary(old.steps, start) != before:
+    if boundary(old.base_steps, start) != before:
         raise ValueError("Prerequisite order changed, rerun from an earlier step")
     with old.read() as c:
         current = rows(c)
@@ -214,6 +224,7 @@ def conduct(
     prior: Path | None = None,
     start_at: str | None = None,
     origins: Mapping[str, str] | None = None,
+    config: SpecificationMetadata | None = None,
 ) -> Run:
     """Run local tasks and hand off eligible Slurm jobs. Use reconcile to advance batch work."""
     if database is not None:
@@ -270,7 +281,14 @@ def conduct(
     reused = _reuse(old, steps, start_at, work, evidence) if old and start_at else {}
     db = Store(path, create=True, shared=shared, database=database_path)
     db.initialize(
-        workflow, steps, origins or {}, stop_after, _handle(old).id if old else None, reused
+        workflow,
+        steps,
+        origins or {},
+        stop_after,
+        _handle(old).id if old else None,
+        reused,
+        config=config,
+        jobs=jobs,
     )
     drain(db, jobs)
     return _handle(db)
@@ -372,8 +390,18 @@ def retry(directory: Path, step: str, *, override: Retry | None = None, jobs: in
         c.exec_driver_sql("UPDATE run SET status='running'")
         record(c, None, "running", previous="failed", source="manual")
         for a in ancestors:
+            if isinstance(db.steps[a], Iterator):
+                c.exec_driver_sql(
+                    "UPDATE iterations SET decision='pending',attempt=NULL WHERE parent=? AND decision='failed' AND state IS NULL",
+                    (a,),
+                )
             update(c, a, "active", source="manual")
         for a in reopen:
+            if isinstance(db.steps[a], Iterator):
+                c.exec_driver_sql(
+                    "UPDATE iterations SET decision='pending',attempt=NULL WHERE parent=? AND decision='skipped'",
+                    (a,),
+                )
             update(c, a, "waiting", source="manual")
         retries.enqueue(c, row, meta, *selected, manual=True, delay=policy.delay)
         db.decide(c)

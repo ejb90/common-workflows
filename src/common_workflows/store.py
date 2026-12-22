@@ -6,6 +6,7 @@ import json
 import logging
 import platform
 import random
+import socket
 import time
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
@@ -20,9 +21,12 @@ from sqlalchemy import URL, Connection, create_engine, event
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool
 
+from . import iteration, journal
 from .engine import PENDING, Steps, advance
 from .files import _within
-from .models import SlurmScheduler, Task, Workflow, _definition, resolve
+from .models import Iterator, SlurmScheduler, Task, Workflow, _definition, resolve
+from .specification import SpecificationMetadata
+from .strategies import SearchState
 
 type Row = dict[str, Any]
 log = logging.getLogger(__name__)
@@ -42,7 +46,14 @@ def uses_slurm(steps: Steps) -> bool:
     )
 
 
-def snapshot(workflow: Workflow, origins: Mapping[str, str], steps: Steps) -> str:
+def snapshot(
+    workflow: Workflow,
+    origins: Mapping[str, str],
+    steps: Steps,
+    *,
+    config: SpecificationMetadata | None = None,
+    jobs: int = 4,
+) -> str:
     requested: dict[str, int | None] = {}
 
     def collect(node: Task | Workflow, prefix: str, inherited: int | None) -> None:
@@ -64,6 +75,11 @@ def snapshot(workflow: Workflow, origins: Mapping[str, str], steps: Steps) -> st
         {
             **({"suites": suites} if suites else {}),
             **({"parameter_spaces": parameter_spaces} if parameter_spaces else {}),
+            **(
+                {"mediation_host": socket.gethostname(), "mediation_jobs": jobs}
+                if workflow.mediation
+                else {}
+            ),
             "requested_seconds": requested,
             "python": platform.python_version(),
             "version": 1,
@@ -71,6 +87,11 @@ def snapshot(workflow: Workflow, origins: Mapping[str, str], steps: Steps) -> st
             "adapter": "slurm-1" if uses_slurm(steps) else "bash-1",
             "workflow": workflow.model_dump(mode="json"),
             "origins": origins,
+            **(
+                {"cfg": config.cfg, "config_references": config.config_references}
+                if config is not None and config.has_cfg
+                else {}
+            ),
             "resolved": next(iter(steps.values())).model_dump(mode="json"),
         },
         sort_keys=True,
@@ -196,6 +217,7 @@ class Store:
         shared: Path | None = None,
         database: Path | None = None,
     ):
+        self.dynamic = False
         self.directory = directory.resolve()
         self.shared = shared
         self.diagnostics = create
@@ -255,6 +277,12 @@ class Store:
                     ).first()
                 )
             self.workflow, self.steps = decode(row["snapshot"], row["digest"])
+            self.base_steps = self.steps
+            self.dynamic = any(isinstance(step, Iterator) for step in self.steps.values())
+            if self.dynamic:
+                with self.engine.connect() as c:
+                    c.exec_driver_sql("BEGIN")
+                    self._refresh(c)
             self.shared = Path(row["shared_directory"]) if row.get("shared_directory") else None
             if uses_slurm(self.steps) != bool(self.shared):
                 raise ValueError("Slurm runs require a separate shared directory")
@@ -290,11 +318,20 @@ class Store:
             if (self.shared / ".run-id").read_text() != run_id:
                 raise ValueError("Shared directory belongs to a different run")
 
+    def _refresh(self, c: Connection) -> None:
+        if self.dynamic and c.exec_driver_sql("SELECT count(*) FROM steps").scalar_one() > len(
+            self.steps
+        ):
+            expanded = journal.restore(c, self.base_steps)
+            if len(expanded) > len(self.steps):
+                self.steps = expanded
+
     @contextmanager
     def read(self) -> Generator[Connection]:
         with self.engine.connect() as c:
             c.info["diagnostics"] = self.diagnostics
             c.exec_driver_sql("BEGIN")
+            self._refresh(c)
             yield c
 
     @contextmanager
@@ -311,6 +348,7 @@ class Store:
                     time.sleep(random.uniform(0.01, 0.1) * (n + 1))
             c.info["diagnostics"] = self.diagnostics
             c.info["transitions"] = []
+            self._refresh(c)
             yield c
             c.commit()
             for address, state, previous, source in c.info["transitions"]:
@@ -326,10 +364,14 @@ class Store:
         stop_after: str | None,
         prior: str | None,
         reused: dict[str, Row],
+        *,
+        config: SpecificationMetadata | None = None,
+        jobs: int = 4,
     ) -> None:
         self.workflow = workflow
-        self.steps = steps
-        data = snapshot(workflow, origins, steps)
+        self.steps = self.base_steps = steps
+        self.dynamic = any(isinstance(step, Iterator) for step in steps.values())
+        data = snapshot(workflow, origins, steps, config=config, jobs=jobs)
         run_id = uuid4().hex
         if self.shared:
             (self.shared / ".run-id").write_text(run_id)
@@ -347,16 +389,7 @@ class Store:
                 ),
             )
             for i, (a, step) in enumerate(steps.items()):
-                assert step.scheduler
-                c.exec_driver_sql(
-                    "INSERT INTO steps(address,ordinal,id,attempt,state,backend) VALUES(?,?,?,?,?,?)",
-                    (a, i, uuid4().hex, uuid4().hex, "waiting", step.scheduler.backend),
-                )
-                if isinstance(step, Task):
-                    c.exec_driver_sql(
-                        "INSERT INTO attempts(attempt,address,number) SELECT attempt,address,1 FROM steps WHERE address=?",
-                        (a,),
-                    )
+                journal.insert_step(c, a, i, step)
                 if a in reused:
                     fields = reused[a].copy()
                     if overrides := fields.pop("overrides", None):
@@ -365,7 +398,14 @@ class Store:
                             (*overrides, a),
                         )
                     update(c, a, source="fork", **fields)
-            self.decide(c)
+            added: Steps = {}
+            for a, step in steps.items():
+                if isinstance(step, Iterator) and a not in reused:
+                    candidate = step.ask(SearchState())
+                    body = iteration.expand(a, step, candidate, workflow)
+                    journal.append(c, a, step, candidate, body)
+                    added.update(body)
+            self.decide(c, added=added)
         if self.database != self.directory / "run.sqlite":
             with self.locator.open("x", encoding="utf-8") as stream:
                 json.dump({"path": str(self.database), "id": run_id}, stream)
@@ -381,7 +421,14 @@ class Store:
             effective[address] = Task.model_validate_json(raw)
         return effective
 
-    def decide(self, c: Connection, completed: str | None = None, *, cancel: bool = False) -> None:
+    def decide(
+        self,
+        c: Connection,
+        completed: str | None = None,
+        *,
+        cancel: bool = False,
+        added: Steps | None = None,
+    ) -> None:
         run = c.exec_driver_sql("SELECT status, stop_after FROM run").mappings().one()
         if run["status"] == "paused" and not cancel:
             return
@@ -404,7 +451,7 @@ class Store:
                 ).scalars()
             )
         result = advance(
-            self.steps,
+            journal.ordered(c, self.steps | added) if added else self.steps,
             states,
             completed=completed,
             stop_after=run["stop_after"],
@@ -412,6 +459,20 @@ class Store:
             manual=manual,
         )
         for a, state in result.states.items():
+            # A failed evaluation closes its parent through policy. Staging errors
+            # and cancellations can also close the parent directly in _finish.
+            if (
+                self.dynamic
+                and (states[a] != state or a == completed)
+                and state in {"failed", "cancelled", "skipped"}
+                and isinstance(self.base_steps.get(a), Iterator)
+            ):
+                c.exec_driver_sql(
+                    """UPDATE iterations SET decision=?,
+                       attempt=(SELECT attempt FROM steps WHERE address=iterations.producer)
+                       WHERE parent=? AND decision='pending'""",
+                    (state, a),
+                )
             if states[a] != state:
                 cause = completed if state in {"failed", "skipped"} else None
                 update(c, a, state, source="policy", evidence={"trigger": cause} if cause else None)

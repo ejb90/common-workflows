@@ -27,7 +27,9 @@ demonstrates this switch in Python and YAML.
 ### Limit automatic attempts
 
 Set `retry` on the task. Omit it to run once. The foreground launcher handles
-local retry delays. For Slurm, continue to reconcile on the submission host.
+local retry delays. For Slurm, reconcile on the submission host unless
+[automatic mediation](slurm.md#automatic-mediation) is enabled. If an end-of-job
+notification is missed, use `reconcile --apply` to recover.
 
 | Field | Behaviour |
 | --- | --- |

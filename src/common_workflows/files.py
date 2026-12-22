@@ -21,6 +21,7 @@ from .models import (
     _disjoint,
     _has_wildcard,
 )
+from .models import Iterator as IteratorStep
 
 type Steps = dict[str, Task | Workflow]
 type StagedInput = tuple[Input, Path, Path]
@@ -111,6 +112,8 @@ def _inputs(
     step = steps[address]
     mapped: list[StagedInput] = []
     for item in step.inputs:
+        if not isinstance(item, Input):
+            continue
         try:
             if item.producer is not None:
                 producer = _directory(steps[item.producer], workspace)
@@ -137,6 +140,9 @@ def _inputs(
                 )
             raise
     destinations = [destination for _, _, destination in mapped]
+    destinations.extend(item.destination for item in step.inputs if not isinstance(item, Input))
+    if isinstance(step, IteratorStep) and any(p.parts[0].startswith("eval-") for p in destinations):
+        raise ValueError("Input conflicts with a generated evaluation directory")
     _disjoint(destinations + [output.path for output in step.outputs])
     if step.children:
         directory = _directory(step, workspace)

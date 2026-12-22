@@ -1,6 +1,6 @@
 # Slurm pilot
 
-Submit independent tasks as a Slurm array, then combine their results in a separate job. The submission host stores the workflow state in SQLite. Compute nodes run Bash and publish files. You advance the workflow by running `reconcile --apply` on the submission host.
+Submit independent tasks as a Slurm array, then combine their results in a separate job. The submission host stores the workflow state in SQLite. Compute nodes run Bash and publish files. Advance the workflow manually with `reconcile --apply` or enable [automatic mediation](#automatic-mediation) before submission.
 
 ![Local and Slurm execution return evidence to mediation](../diagrams/scheduler.svg)
 
@@ -136,7 +136,7 @@ uv run common-workflows viz local-run --table
 
 For the Python definition above, import `conduct` from `common_workflows` and call `conduct(workflow, directory=Path("local-run"), shared_directory=Path("/shared/project/study-001"))` instead. Use one interface per run.
 
-After successful submission, `conduct` returns with status `running`. The submission host has no background monitor. From the same host, preview the scheduler observations and then apply them.
+After successful submission, `conduct` returns with status `running`. The example uses manual reconciliation by default. From the same host, preview the scheduler observations and then apply them.
 
 ```sh
 uv run common-workflows reconcile local-run
@@ -148,16 +148,102 @@ Repeat the apply step after the samples finish to verify their files and submit 
 
 A successful element requires a Slurm `COMPLETED` observation, an exit receipt containing zero and passing output checks. A failed scheduler state such as `TIMEOUT` fails the element. If accounting is delayed, a job that has left the queue can still be unresolved. Wait and reconcile again.
 
-### Retry a failed element
+## Automatic mediation
+
+Enable a short callback to let the array release `total` after you log out.
+Each element writes its exit receipt and then asks the submission host to
+check the run. The wrapper preserves the payload exit code even if the
+callback fails. No persistent login-node process is required.
+
+Use this option only where the site allows the compute nodes to reach the
+specific submission host and permits a short detached process there. Keep
+SQLite local to that host. The receiver's hostname must match the original
+submission host, so avoid load-balanced aliases that may select another
+machine. Use a trusted command under the same user account and keep the
+receiver inaccessible to untrusted callers. The receiver needs the original
+run directory, the shared mount and Slurm commands on its non-interactive `PATH`. Compute nodes need GNU
+`timeout` and the transport executable. For SSH, confirm non-interactive
+authentication and host verification before submitting.
+
+In the Python preview, import `SlurmMediation` and replace the root workflow
+assignment with this fragment. Substitute your submission host and the
+installed executable's absolute path.
+
+```py
+from common_workflows import SlurmMediation
+
+workflow = Workflow(
+    name="study",
+    scheduler=short,
+    tasks=[samples, total],
+    mediation=SlurmMediation(
+        command=[
+            "ssh",
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "submission-host",
+            "/absolute/path/common-workflows mediate-slurm",
+        ],
+        timeout=5,
+        follow_up=60,
+    ),
+)
+```
+
+For YAML, merge this fragment into the root workflow or save it as
+`mediation.yaml` and pass it after `examples/slurm.yaml` to `conduct`.
+
+```yaml
+workflow:
+  mediation:
+    command:
+      - ssh
+      - -T
+      - -o
+      - BatchMode=yes
+      - submission-host
+      - /absolute/path/common-workflows mediate-slurm
+    timeout: 5
+    follow_up: 60
+```
+
+The wrapper passes `command` as an argument list. A site-specific transport
+can forward the same JSON message on standard input to `mediate-slurm`.
+It contains `version` set to `1`, the absolute submission-host run path in
+`directory`, the `run_id` and the `attempt` ID.
+
+The two time limits serve different purposes.
+
+- `timeout` bounds the transport command on the compute node in seconds. GNU
+  `timeout` allows one additional second before forcibly stopping it.
+  Leave room for the receipt, callback and shutdown within the allocation.
+  For example, on a five-minute task, set the
+  [payload timeout](../reference/cli/start.md#limit-time-spent-in-task-commands)
+  to `timeout: {reserve: 30, grace: 5}` to stop the payload after 270 seconds.
+- `follow_up` sets the window in seconds for observing terminal scheduler
+  evidence. Verification, local work and retries can take additional time.
+  The receiver starts a detached, one-shot check. A run-local lock
+  serialises automatic checks. The normal reconciliation rules still require scheduler success, a zero receipt and
+  verified outputs before releasing a successor.
+
+If the workflow stalls, check `attempts/<id>/callback.log` in the shared
+directory for transport errors and `.recovery/mediation.log` in the local
+run directory for follow-up activity. A killed job or lost node may leave
+no callback at all. If delivery fails or accounting arrives too late, run
+`common-workflows reconcile local-run --apply` on the submission host.
+An unresolved submission still needs investigation before retrying.
+
+## Retry a failed element
 
 A [task retry](recovery.md#retry-a-failed-task) uses a fresh attempt ID
 and workspace. Successful siblings keep their results. Use the original
 batch's frozen index map to interpret earlier receipts. A new submission
 gets its own mapping. This is separate from requeuing a job in Slurm.
-Continue to reconcile on the submission host. Unknown submissions must be
-resolved before retrying.
+For manual runs, continue to reconcile on the submission host. Resolve
+unknown submissions before retrying.
 
-### Run an archive step on Slurm
+## Run an archive step on Slurm
 
 Give an [archive task](../examples/cookbook/runs/archive-step.md) a Slurm
 scheduler profile to run the copy on a compute node. Install

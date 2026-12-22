@@ -1,4 +1,4 @@
-"""Submission-host decisions for Slurm. Compute nodes only write files."""
+"""Submission-host decisions for Slurm, triggered by reconciliation or completion notices."""
 
 import json
 import logging
@@ -137,7 +137,14 @@ def _prepare(db: Store, batch: list[Row]) -> Path:
         entries.append(
             (row["address"], row["attempt"], db.workspace / step.path, payload(db, step))
         )
-    return arrays.write_batch(db.shared, batch[0]["batch_token"], entries)
+    callback = None
+    if mediation := db.workflow.mediation:
+        with db.read() as c:
+            run_id = run_row(c)["id"]
+        callback = arrays.Callback(
+            db.directory, run_id, tuple(mediation.command), mediation.timeout
+        )
+    return arrays.write_batch(db.shared, batch[0]["batch_token"], entries, callback=callback)
 
 
 def _submitting(latest: Row, claimed: Row) -> bool:

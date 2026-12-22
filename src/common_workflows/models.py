@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from datetime import timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self, cast
+from typing import Annotated, Any, ClassVar, Literal, Self, cast
 
 from pydantic import (
     AfterValidator,
@@ -25,6 +25,8 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+
+from .strategies import Candidate, SearchState, Strategy, ask, tell
 
 MAX_DEPTH = 32
 MAX_STEPS = 10_000
@@ -414,11 +416,20 @@ def _archive_outputs(archives: list[Archive], outputs: list[Output]) -> None:
             raise ValueError(f"archive {profile.name} requires declared outputs: {missing}")
 
 
+class IteratorInput(_Spec):
+    """A private copy of the current evaluation's generated parameters."""
+
+    from_iterator: Literal["candidate"]
+    destination: RelativePath
+    glob: ClassVar[bool] = False
+    producer: ClassVar[None] = None
+
+
 class Step(_Spec, ABC):
     name: str = Field(min_length=1)
     key: Key | None = None
     path: RelativePath | None = None
-    inputs: list[Input] = Field(default_factory=list)
+    inputs: list[Input | IteratorInput] = Field(default_factory=list)
     outputs: list[Output] = Field(default_factory=list)
     scheduler: Scheduler | None = None
 
@@ -641,7 +652,11 @@ def retry_task(step: Task, policy: Retry) -> Task:
     restart = step.restart
     destinations = []
     if policy.inputs is not None:
-        inputs = [item for item in policy.inputs if isinstance(item, Input)]
+        # A retry replaces ordinary inputs, never the committed evaluation.
+        inputs = [
+            *(item for item in step.inputs if isinstance(item, IteratorInput)),
+            *(item for item in policy.inputs if isinstance(item, Input)),
+        ]
         restart = None
         for item in policy.inputs:
             if isinstance(item, CheckpointInput):
@@ -678,7 +693,23 @@ class Database(_Spec):
         return path.parent.resolve() / path.name
 
 
+class SlurmMediation(_Spec):
+    """Bounded end-of-job notification to the host that owns the run database."""
+
+    command: list[str] = Field(min_length=1)
+    timeout: PositiveCount = 5
+    follow_up: PositiveCount = 60
+
+    @field_validator("command")
+    @classmethod
+    def _command(cls, argv: list[str]) -> list[str]:
+        if not argv[0].strip() or any("\0" in arg for arg in argv):
+            raise ValueError("Expected a notification executable and valid arguments")
+        return argv
+
+
 class Workflow(Step):
+    mediation: SlurmMediation | None = None
     database: Database | None = None
     result_store: PathValue | None = None
 
@@ -691,7 +722,7 @@ class Workflow(Step):
             raise ValueError("expected a dedicated result_store directory")
         return value.absolute()
 
-    tasks: list[Task | Workflow] = Field(min_length=1, max_length=MAX_STEPS)
+    tasks: list[Task | Iterator | Workflow] = Field(min_length=1, max_length=MAX_STEPS)
     mode: Literal["serial", "parallel"] = "serial"
     success: Literal["all", "one", "none"] = "all"
     failure: Literal["stop", "continue"] = "stop"
@@ -704,6 +735,8 @@ class Workflow(Step):
             fields.pop("archive", None)
         if self.result_store is None:
             fields.pop("result_store", None)
+        if self.mediation is None:
+            fields.pop("mediation", None)
         if self.database is None:
             fields.pop("database", None)
         return fields
@@ -717,6 +750,8 @@ class Workflow(Step):
         keys: set[str] = set()
         destinations = [item.destination for item in self.inputs if not item.glob]
         for child in self.tasks:
+            if isinstance(child, Workflow) and child.mediation is not None:
+                raise ValueError("Only the root workflow can configure mediation")
             if isinstance(child, Workflow) and child.result_store is not None:
                 raise ValueError("Only the root workflow can configure result_store")
             if isinstance(child, Workflow) and child.database is not None:
@@ -728,6 +763,72 @@ class Workflow(Step):
             destinations.append(child.path or Path(key))
         _disjoint(destinations)
         return self
+
+
+class Observation(_Spec):
+    """Select a numeric measurement from a verified output in the body."""
+
+    producer: str
+    source: RelativePath
+    measurement: Key
+
+
+class Iterator(Workflow):
+    """A bounded search over a reusable task or workflow definition."""
+
+    tasks: list[Task | Workflow] = Field(default_factory=list, max_length=0)
+    body: Task | Workflow
+    strategy: Strategy
+    observation: Observation
+    max_evaluations: PositiveCount
+    final_files: dict[RelativePath, Input] = Field(default_factory=dict)
+    outputs: list[Output] = Field(default_factory=lambda: [Output(path=Path("solution.json"))])
+
+    @model_validator(mode="after")
+    def _contract(self) -> Self:
+        from .iteration import validate_body
+
+        validate_body(self)
+        if not any(
+            output.path == Path("solution.json") and output.kind == "file"
+            for output in self.outputs
+        ):
+            raise ValueError("Iterator must declare solution.json as a file output")
+        declared = {output.path for output in self.outputs}
+        for destination in self.final_files:
+            if destination not in declared:
+                self.outputs.append(Output(path=destination))
+                declared.add(destination)
+        if declared != {Path("solution.json"), *self.final_files} or any(
+            output.kind != "file" for output in self.outputs
+        ):
+            raise ValueError("Iterator outputs must be solution.json and selected files")
+        return self
+
+    def ask(self, state: SearchState) -> Candidate:
+        """Return the next candidate without changing the caller's state."""
+        if len(state.history) >= self.max_evaluations:
+            raise ValueError("Search has reached max_evaluations")
+        return ask(self.strategy, state)
+
+    def tell(self, state: SearchState, candidate: Candidate, value: float) -> SearchState:
+        """Record one measured response and decide whether the search has finished."""
+        return tell(self.strategy, state, candidate, value, self.max_evaluations)
+
+    def stage_candidate(self, candidate: Candidate, directory: Path, step: Task) -> None:
+        """Write the selected generated inputs to a task's workspace."""
+        from .iteration import stage_candidate
+
+        stage_candidate(self, candidate, directory, step)
+
+    def read_observation(self, directory: Path, sha256: str) -> float:
+        """Read only bytes matching the successful producer's output evidence."""
+        from .iteration import read_observation
+
+        return read_observation(self.observation, directory, sha256)
+
+
+Workflow.model_rebuild()
 
 
 def _check_dependencies(steps: dict[str, Task | Workflow], *, scope: str | None = None) -> None:
@@ -763,6 +864,8 @@ def _check_dependencies(steps: dict[str, Task | Workflow], *, scope: str | None 
                 except ValueError as exc:
                     raise ValueError(f"{target}: producer {step.archive_from!r}: {exc}") from exc
         for item in inputs:
+            if isinstance(item, IteratorInput):
+                continue
             source = item.producer
             if source is None or (origin := producer(source, target)) is None:
                 continue
@@ -772,6 +875,19 @@ def _check_dependencies(steps: dict[str, Task | Workflow], *, scope: str | None 
                 for out in origin.outputs
             ):
                 raise ValueError(f"{target}: {source} does not declare output {item.source}")
+
+
+def _iterator_size(body: Task | Workflow) -> tuple[int, int]:
+    pending = [(body, 1)]
+    count = depth = 0
+    while pending:
+        step, current = pending.pop()
+        if isinstance(step, Iterator):
+            raise ValueError("Nested iterators are not supported")
+        count += 1
+        depth = max(depth, current)
+        pending.extend((child, current + 1) for child in step.children)
+    return count, depth
 
 
 def _definition(
@@ -795,6 +911,18 @@ def _definition(
             raise ValueError(f"workflow exceeds depth {MAX_DEPTH} or size {MAX_STEPS}")
         if not isinstance(step, (Task, Workflow)):
             raise TypeError("expected a Task or Workflow in tasks")
+        if isinstance(step, Iterator):
+            from .iteration import validate_body
+
+            validate_body(step)
+            body_count, body_depth = _iterator_size(step.body)
+            if count + body_count * step.max_evaluations > MAX_STEPS:
+                raise ValueError("Iterator exceeds workflow size limit")
+            if depth + body_depth > MAX_DEPTH:
+                raise ValueError("Iterator exceeds workflow depth limit")
+            count += body_count * step.max_evaluations
+        if any(isinstance(item, IteratorInput) for item in step.inputs):
+            raise ValueError("IteratorInput is only valid inside an iterator body")
         if isinstance(step, Suite):
             needs_placement = True
             step.build()
@@ -822,7 +950,8 @@ def _definition(
         space.build()
 
     # Lists can change after construction. Revalidate them and separate shared instances.
-    root = Workflow.model_validate(workflow.model_dump())
+    root_type = Iterator if isinstance(workflow, Iterator) else Workflow
+    root = root_type.model_validate(workflow.model_dump())
 
     def place(step: Task | Workflow, copy: Task | Workflow, prefix: str) -> Task | Workflow:
         # Dumping a scheduler retains only the minute-rounded allocation. Keep
@@ -856,6 +985,8 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
     Reusable definitions stay untouched. Source paths are relative to the producer
     for internal inputs and absolute for external inputs.
     """
+    if isinstance(workflow, Iterator) and check_producers:
+        raise ValueError("Iterator must be a child of a root Workflow")
     root = _definition(workflow)
     steps: dict[str, Task | Workflow] = {}
 
@@ -890,6 +1021,15 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
         return occurrence
 
     visit(root, "", Path(), None)
+    if (
+        root.mediation
+        and check_producers
+        and not any(
+            isinstance(step, Task) and isinstance(step.scheduler, SlurmScheduler)
+            for step in steps.values()
+        )
+    ):
+        raise ValueError("Slurm mediation requires at least one Slurm task")
     if implicit and any(
         isinstance(s, Task) and isinstance(s.scheduler, SlurmScheduler) for s in steps.values()
     ):
@@ -897,6 +1037,16 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
             "Slurm workflows require an explicit BashScheduler for local tasks to avoid "
             f"accidental execution on the login node: {', '.join(implicit)}"
         )
+    iterators = {a: step for a, step in steps.items() if isinstance(step, Iterator)}
+    if iterators and any(isinstance(step.scheduler, SlurmScheduler) for step in steps.values()):
+        raise ValueError("Iterator execution requires Bash schedulers throughout the run")
+    if iterators:
+        from .iteration import expand
+
+        # Check placement without advancing a strategy when decoding an existing run.
+        for address, search in iterators.items():
+            seed = Candidate(id=1, parameters={search.strategy.parameter: search.strategy.lower})
+            expand(address, search, seed, root)
     if check_producers:
         _check_dependencies(steps)
     return steps

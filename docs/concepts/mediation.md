@@ -6,6 +6,19 @@ committed before external work is dispatched.
 
 ![A result is recorded before policy evaluation releases successors](../diagrams/mediation.svg)
 
+## What triggers a decision?
+
+Local Bash tasks invoke the mediator when they exit. For Slurm, the default
+is to run `reconcile --apply` on the submission host. With
+[automatic mediation](../guides/slurm.md#automatic-mediation), each job or
+array element sends a notification after writing its exit receipt.
+
+Slurm can still show the job as running when the notification arrives.
+The submission host checks again for a bounded period after the job exits.
+Only a terminal success, a zero exit receipt and verified outputs establish
+success. A missing notification or delayed accounting can leave work pending.
+Manual reconciliation uses the same checks and can recover the run.
+
 ## Decide what happens after failure
 
 The `failure` policy controls admission. The `success` rule counts successful

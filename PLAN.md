@@ -15,7 +15,11 @@ by result ID](history/archives.md) are implemented.
 cover manual retries under parallel stop policies, cancelled delays, stale
 callbacks and competing launchers. Gate 5 has passed simulated and isolated
 single-node Slurm testing.
-Real-site acceptance remains open. Gate 4 and PostgreSQL are deferred.
+[Automatic Slurm mediation](docs/guides/slurm.md#automatic-mediation) is opt-in.
+The callback and one-shot worker passed [simulated tests](history/slurm-mediation.md).
+Real-site acceptance remains open. [Local iteration](docs/concepts/iteration.md)
+supports bounded searches and recovery. Slurm iteration, other Gate 4
+expansion and PostgreSQL are deferred.
 The [CLI presentation update](history/cli-presentation.md) uses Rich Click
 throughout the command tree.
 The documentation groups concepts and recipes by topic, with separate
@@ -119,22 +123,31 @@ Add reusable configuration values to YAML specifications. A workflow file and
 files containing only settings must all use the existing ordered YAML layer
 mechanism; no separate config-file option is needed. For example,
 `conduct workflow.yaml quick.yaml` and `conduct workflow.yaml fidelity.yaml`
-select different values for the same workflow. This is proposed behaviour;
-the current loader rejects `cfg` as an unknown top-level section.
+select different values for the same workflow.
+
+Deliver this in phases so each phase has a usable, verified contract:
+
+1. **Structural configuration — implemented.** Merge `cfg` layers and render a
+   restricted scalar-reference language at load time. Preserve scalar type,
+   field and config-leaf file origins, and existing relative-path behaviour.
+   Reject unresolved markers before a run or preview. YAML-only and
+   Python-base specs use the same renderer. Values are fixed for the run. See
+   [phase 1 evidence](history/configuration-phase-1.md).
+2. **Explicit inputs and preview — implemented.** Named `{$env: NAME}` values
+   are captured on the submission host at load time. Dry runs and run snapshots
+   include the effective `cfg` and field-to-config-key references. Existing
+   `load_spec` calls and JSON fields remain compatible. See
+   [phase 2 evidence](history/configuration-phase-2.md).
+3. **Attempt binding.** Permit only selected task-local fields to be rebound
+   after a committed claim. Persist the exact per-attempt payload before staging
+   or submission. Retry, reconciliation and mediation consume that frozen
+   payload. Add recovery and cancellation tests before enabling this phase.
+4. **Integrated verification.** Check local and simulated Slurm execution,
+   Python/YAML equivalence, docs, the Python version matrix and the installed
+   wheel. Keep real-cluster work separate and authorised.
 
 #### Define the contract
 
-- [ ] Accept a top-level `cfg` mapping in any YAML layer. Merge it recursively
-  using the existing layer rules: later scalars win, lists replace, incompatible
-  types fail and `$remove` removes an existing key. Require exactly one final
-  workflow, suite or parameter-space root across the merged layers. Test
-  settings-only files before and after the workflow file.
-- [ ] Support `{{ cfg.name }}` and dotted mapping paths in string values. A
-  string consisting of one reference retains the referenced scalar type; an
-  embedded reference produces a string. Define and test escaping literal
-  `{{ ... }}`. Reject missing keys, unsupported expressions and non-scalar
-  embedded values with the field location and declaring file. Bound traversal
-  depth and output size; reject cycles if config values may refer to one another.
 - [ ] Separate structural binding from attempt binding. Resolve values that
   determine the workflow tree, scheduler profile, admission policy, output
   contract or run database before creating the run snapshot. Resolve permitted
@@ -148,57 +161,25 @@ the current loader rejects `cfg` as an unknown top-level section.
   output verification or Slurm array grouping. Reject late placeholders in
   unsupported fields with a clear error. Keep the workflow snapshot and legacy
   read, resume and recovery paths valid.
-- [ ] Keep the first release deliberately smaller than full Jinja: no loops,
-  conditionals, function calls, general filters, object attributes or arbitrary
-  Python evaluation. Permit only the explicit shell-quoting operation below.
-  Choose a parser or template dependency that enforces this syntax rather than
-  merely documenting restrictions. Preserve existing YAML anchors and named
-  task, workflow, scheduler and archive references.
-- [ ] Specify shell quoting. Interpolation into `commands` is textual and must
-  not silently claim to be shell-safe; provide an explicit quoting operation
-  for values used as one Bash argument, and document intentional raw insertion
-  for command fragments. Test spaces, quotes, dollar signs and newlines.
-- [ ] Decide and document relative-path semantics when a path field and its
-  `cfg` value come from different files. Keep existing per-declaration path
-  rebasing for untemplated specs, and test input sources, suite directories,
-  database paths and command strings separately.
 
 #### Inputs, provenance and compatibility
 
-- [ ] Do not expose `os`, `sys` or the full process environment as template
-  objects. Add an explicit environment-value form for `cfg` (named variables
-  only), fail on unset variables and capture task-local values once per attempt
-  on the submission host. Structural values are captured when the run is
-  created. Never defer substitution to compute nodes. Document that
-  substituted values appear in previews, scripts and saved run data, so this
-  facility is not for secrets. Keep environment input optional for fully
-  file-based specs.
-- [ ] Keep the selected YAML profile files fixed for a run and snapshot their
-  merged `cfg` values. Decide explicitly whether re-reading a profile for a
-  later attempt is needed; if supported, make it opt-in and constrain changes
-  to late-bound fields. A changed file must never silently change structure or
-  previously frozen attempts.
-- [ ] Keep `--python FILE:OBJECT` as an optional base definition. Apply YAML
-  `cfg` layers to it using the same rules, without re-executing the Python file
-  during attempt binding. Reject unresolved template markers before execution.
-- [ ] Preserve origins for rendered fields and record which config key supplied
-  each value. Save the exact rendered commands and dynamic inputs with the
-  attempt, so retry, reconciliation and mediation use the same values. Make
-  `--dry-run` show the currently effective configuration and a provisional
-  payload, clearly marking values that will be recaptured per attempt. Keep
-  existing JSON fields stable. Ensure ordinary specs without `cfg` resolve
-  exactly as before and old run snapshots remain readable.
-- [ ] Decide whether `cfg` may reference other `cfg` keys. If supported, define
-  deterministic resolution and cycle errors; if not, reject nested references
-  clearly. Keep this decision consistent across YAML-only and Python-base specs.
+- [ ] Capture task-local named environment inputs once per attempt on the
+  submission host, after the claim. Never defer substitution to compute nodes.
+  Keep the selected YAML profile files fixed for a run. If profile re-reading
+  is supported, make it opt-in and constrain changes to late-bound fields.
+  A changed file must never silently change structure or frozen attempts.
+- [ ] Keep `--python FILE:OBJECT` as an optional base definition without
+  re-executing the Python file during attempt binding.
+- [ ] Save exact rendered commands and dynamic inputs with each attempt, so
+  retry, reconciliation and mediation use the same values. Make `--dry-run`
+  show a provisional payload, clearly marking values that will be recaptured
+  per attempt. Keep legacy read, resume and recovery paths valid.
 
 #### Verification and delivery
 
-- [ ] Add loader and CLI regression tests for layer order, nested overrides,
-  removal, typed and embedded references, literal escaping, invalid syntax,
-  missing values, applicable cycle errors, environment capture and origin
-  reporting. Cover structural versus late-bound fields, nested workflows,
-  suites and parameter spaces plus relative paths in different directories.
+- [ ] Add loader and CLI regression tests for structural versus late-bound
+  fields, nested workflows, suites and parameter spaces.
 - [ ] Test two attempts with changed explicit environment inputs: each uses its
   own frozen payload, while duplicate callbacks and recovery do not recapture
   or re-render it. Verify cancellation and interrupted preparation cannot
@@ -206,11 +187,9 @@ the current loader rejects `cfg` as an unknown top-level section.
 - [ ] Verify dry runs, local execution and simulated Slurm scripts use the same
   rendered values; no live scheduler is required. Test Bash quoting with actual
   temporary-directory scripts. Compare equivalent Python and YAML definitions.
-- [ ] Document the syntax, profile-file examples, quoting rules, environment
-  limitations and preview output in the CLI and YAML guides. Add one cookbook
-  pattern with matching Python and YAML tabs. Update README usage, then run
-  pytest, Ruff, ty, strict MkDocs, the Python 3.12–3.14 nox matrix and a wheel
-  installation check as relevant to the final change.
+- [ ] Document environment limitations and provisional attempt payloads once
+  implemented. Run the Python 3.12–3.14 nox matrix and a wheel installation
+  check for the final change.
 
 ## Gate 5 acceptance
 
@@ -234,10 +213,6 @@ cluster.
 
 ## Decisions and lower-priority work
 
-- [ ] Decide whether an optional submission-host monitor is needed. Define
-  lifecycle, shutdown, restart and cancellation behaviour. Evaluate whether
-  scheduling the monitor under Slurm is appropriate and how monitoring gaps
-  are handled.
 - [ ] Evaluate bounded scheduler command retries, preemption, node failures
   and shared-storage outages using operator diagnostics.
 - [ ] Validate site-specific accounting plugins, GPU usage, permissions and
@@ -248,8 +223,66 @@ cluster.
 ## Deferred delivery
 
 - [ ] **Gate 4** — Runtime dynamic suites, manifest-driven parameter spaces,
-  deterministic sampling and bounded iteration. Validate zero, one, many,
-  invalid and excessive counts, interrupted expansion, replay, cancellation
-  and convergence limits. Static suites and Slurm arrays are already supported.
+  deterministic sampling and [Slurm iteration](#gate-4-iterator). Validate
+  zero, one, many, invalid and excessive counts, interrupted expansion,
+  replay, cancellation and convergence limits. Static suites and Slurm arrays
+  are already supported.
 - [ ] **PostgreSQL** — Revisit when multi-host database writers are required.
   Run the same persistence tests against both databases when work resumes.
+
+### Automatic Slurm mediation
+
+The [end-of-job callback](history/slurm-mediation.md) hands off to one
+temporary worker per run on the host that owns SQLite. Compute nodes at the
+target site can run `sbatch`. The callback transport still needs site testing.
+
+- [ ] Under Gate 5 authorisation, check the site's non-interactive transport,
+  hostname, session cleanup after logout, Slurm client environment and
+  callback timing. Confirm that the receiver can run under site policy.
+- [ ] Evaluate a serial `afterany` job as a fallback for lost callbacks and
+  jobs that cannot execute their exit handler. Include arrays, cancellation
+  and bounded handling of delayed accounting.
+- [ ] If a daemon is useful, reuse the versioned notification and the
+  submission-host advancement function. Define authentication, recovery of
+  pending checks after restart, backpressure and shutdown. Keep manual
+  reconciliation available during outages.
+
+## Gate 4 Iterator
+
+[Definitions and scalar strategies](history/iterator-phase-1.md) and
+[recoverable local execution](history/iterator-phase-2.md) are complete.
+The [iteration guide](docs/concepts/iteration.md) includes equivalent Python
+and YAML workflows, local result selection, recovery and fork boundaries.
+
+### 3. Integrate inspection and Slurm
+
+- [ ] Preview the template, seeds, limits and unknown future work in dry runs.
+  Add attempt counts and human-readable decision summaries to the saved
+  history exposed by `inspect_run` and `viz --json`. Document equivalent
+  Python and YAML recipes for minimisation and batch execution.
+- [ ] Use the same decision path for reconciliation and
+  [automatic Slurm mediation](#automatic-slurm-mediation). Require
+  terminal scheduler evidence, zero receipt and verified outputs. Simulate
+  delayed accounting, lost acknowledgements, duplicate receipts, cancellation
+  and retries. Never speculate on future candidates or extend a frozen array.
+  Verify the same sequence and one downstream release locally and in simulation.
+  Keep authorised site checks separate under Gate 5.
+- [ ] Run the supported Python matrix, lint, formatting, type checks, strict
+  docs and fresh-wheel migration and resume tests before delivery.
+
+### 4. Extend strategies after the first release
+
+- [ ] Add safeguarded Newton–Raphson with a declared derivative measurement,
+  bounds and explicit fallback or failure for unusable derivatives or steps.
+  Count any finite-difference probes against the evaluation budget.
+- [ ] Extend the strategy contract to multiple variables, objectives and
+  constraints. Budget by evaluation, keep stable candidate IDs across
+  out-of-order finishes and test partial batch failures. Record adapter
+  version, seed and state. Keep external dependencies optional.
+- [ ] Prototype a [pymoo ask/tell adapter](https://pymoo.org/algorithms/usage.html)
+  that maps a population to independent bodies and restores proposal order
+  before returning results. Compare a seeded run with direct evaluation.
+- [ ] Prototype a [Dakota analysis driver](https://dakota.sandia.gov/2024/11/14/dakota-6-21/)
+  translating its parameter and result files to the same body contract.
+  Let Dakota request evaluations and own termination in this mode. Verify
+  the file mapping and failure propagation against a small reference problem.

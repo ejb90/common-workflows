@@ -80,6 +80,82 @@ schedulers:
 Removal requires an existing key and the merged specification must still
 validate. YAML nulls and empty values such as `wallclock:` are rejected.
 
+## Configuration values
+
+Put reusable values in a top-level `cfg` mapping. A settings-only file can
+come before or after the workflow file; files merge in command-line order.
+For example, save this workflow as `workflow.yaml`:
+
+```yaml
+workflow:
+  name: report
+  tasks:
+    - name: summarize
+      commands: ["echo {{ cfg.message | shquote }} > message.txt"]
+      outputs: [{path: message.txt}]
+```
+
+Save one of these settings files as `quick.yaml` or `fidelity.yaml`:
+
+```yaml
+cfg:
+  message: quick check
+```
+
+```yaml
+cfg:
+  message: full fidelity run
+```
+
+```sh
+uv run --locked common-workflows conduct workflow.yaml quick.yaml --dry-run
+uv run --locked common-workflows conduct workflow.yaml fidelity.yaml --directory runs/fidelity
+```
+
+`{{ cfg.message }}` inserts text. A string made of exactly one reference keeps
+the value's scalar type, so `wallclock: "{{ cfg.limit }}"` can use a numeric
+limit. An embedded reference, such as one in a Bash command, produces text.
+Use dotted paths for nested mappings, such as `{{ cfg.solver.threads }}`.
+Configuration values can refer to other configuration values; cyclic and
+missing references fail while loading. Use `{{{{` and `}}}}` to write literal
+`{{` and `}}` delimiters. The supported expression grammar is limited to a
+`cfg` key path and the optional `| shquote` operation. Loops, functions,
+general filters and Python expressions are unavailable.
+
+Substitution into a Bash command is textual. Use
+`{{ cfg.message | shquote }}` when a value must be **one Bash argument**;
+it quotes spaces, single quotes, dollar signs and newlines. Use a plain
+reference only when intentional raw command text is needed. `shquote` is
+accepted only in `commands`, and embedded references must resolve to scalar
+values. Review the resolved command in `--dry-run` before execution.
+
+Path values are interpreted relative to the file declaring the **field**,
+even when its `cfg` value comes from another file. This applies to input
+sources, suite directories and database paths. Command strings are not
+rebased. Ordinary paths without references keep their existing per-file
+behaviour. The preview's `origins` map names the field-declaring file and
+the file that supplied each `cfg` leaf. Its `config_references` map links each
+rendered field path to the `cfg` keys it used. The `cfg` object contains the
+effective merged and resolved values. The run snapshot stores both objects
+alongside the resolved workflow.
+
+To read one named environment variable on the submission host, use the
+explicit value form below. `CW_MESSAGE` must be set when the specification
+loads; missing variables fail with the configuration key and declaring file.
+Only the named variable is read. The full process environment is unavailable
+to templates.
+
+```yaml
+cfg:
+  message: {$env: CW_MESSAGE}
+```
+
+All references and named environment inputs are captured when the
+specification loads. A retry or resume uses the saved specification and does
+not reread settings files or recapture environment values. Substituted values
+can appear in previews, scripts and saved run data; do not use this facility
+for secrets. Per-attempt rebinding is planned separately.
+
 ## Reuse a definition
 
 The `tasks`, `workflows` and `suites` sections share a namespace. Reference a definition

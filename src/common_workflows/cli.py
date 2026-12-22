@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Literal
 
@@ -17,7 +18,7 @@ from .diagnostics import diagnose, export_diagnostics, render_report
 from .engine import Steps
 from .history import all_attempts
 from .models import Database, SlurmScheduler, Task, _definition, resolve, warnings_for
-from .specification import SuiteFilters, load_spec
+from .specification import SpecificationMetadata, SuiteFilters, load_spec
 from .store import Store
 from .viz import load_view, render_steps
 from .viz_filter import COLUMNS
@@ -339,8 +340,12 @@ def conduct(
         filters["keyword_logic"] = keyword_logic
     if filter_logic is not None:
         filters["filter_logic"] = filter_logic
+    metadata = SpecificationMetadata()
     workflow, origins = load_spec(
-        *files, python=python_spec, suite_filters=filters if filters or list_models else None
+        *files,
+        python=python_spec,
+        suite_filters=filters if filters or list_models else None,
+        metadata=metadata,
     )
     selections: dict[str, Any] = {}
     spaces: dict[str, Any] = {}
@@ -369,6 +374,11 @@ def conduct(
                 {
                     "workflow": next(iter(steps.values())).model_dump(mode="json"),
                     "origins": origins,
+                    **(
+                        {"cfg": metadata.cfg, "config_references": metadata.config_references}
+                        if metadata.has_cfg
+                        else {}
+                    ),
                     **({"selections": selections} if selections else {}),
                     **({"parameter_spaces": _grid_preview(spaces)} if spaces else {}),
                     **({"steps": list(steps)} if selections or spaces else {}),
@@ -403,8 +413,18 @@ def conduct(
             start_at=start_at,
             stop_after=stop_after,
             origins=origins,
+            config=metadata if metadata.has_cfg else None,
         )
     )
+
+
+@main.command("mediate-slurm", hidden=True)
+@verbose
+def mediate_slurm() -> None:
+    """Accept one Slurm completion notification on the submission host."""
+    from .mediation import notify
+
+    click.echo(notify(sys.stdin.readline(65537)))
 
 
 @main.command()

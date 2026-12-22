@@ -6,7 +6,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
 
-from .models import MAX_DEPTH, MAX_STEPS, SlurmScheduler, Task, Workflow
+from .models import MAX_DEPTH, MAX_STEPS, Iterator, SlurmScheduler, Task, Workflow
 from .parameter_space import ParameterSpace
 from .suite import Suite
 
@@ -30,6 +30,9 @@ def _layer(root: Workflow) -> dict[str, Any]:
             and step.scheduler.requested_seconds is not None
         ):
             fields["scheduler"]["wallclock"] = step.scheduler.requested_seconds
+        if isinstance(step, Iterator):
+            fields["body"] = encode(step.body, depth + 1)
+            return fields
         if isinstance(step, ParameterSpace):
             fields["template"] = encode(step.template, depth + 1)
             fields["axes"] = {key: axis.model_dump() for key, axis in step.axes.items()}

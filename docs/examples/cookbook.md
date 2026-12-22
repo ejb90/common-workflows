@@ -28,12 +28,14 @@ and database file each time a recipe names them explicitly.
 
 | Recipe | What you'll do |
 | --- | --- |
+| [Select configuration values](cookbook/configuration.md) | Choose a label and time limit from YAML settings. |
 | [Stage and check files](cookbook/file-contracts.md) | Combine matching samples and look for a completion marker at the end. |
 | [Output checks and failure](cookbook/checks.md) | Skip publication when a command exits successfully but a convergence marker is missing. |
 | [Partial success](cookbook/partial.md) | Keep a useful result after one branch fails. |
 
 See the [file staging and verification guide](../guides/files.md) for more file
-contracts, and [YAML specifications](yaml.md) for layer merging.
+contracts, and [YAML specifications](yaml.md#configuration-values) for layer
+merging and configuration values.
 
 ## Run many cases
 

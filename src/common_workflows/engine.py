@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .models import Task, Workflow
+from .models import Iterator, Task, Workflow
 
 type Steps = dict[str, Task | Workflow]
 TERMINAL = {"succeeded", "failed", "skipped", "cancelled"}
@@ -101,6 +101,9 @@ def boundary(steps: Steps, address: str | None) -> list[str]:
     """Ordered occurrences preceding a serial cut (including active ancestors)."""
     if address is None:
         return []
+    for key, candidate in steps.items():
+        if isinstance(candidate, Iterator) and address.startswith(key + "/"):
+            raise ValueError(f"Select the iterator boundary {key}, not an interior evaluation")
     if address not in steps:
         raise ValueError(f"Expected a full step address, got {address!r}")
     before = list(steps)[: list(steps).index(address)]

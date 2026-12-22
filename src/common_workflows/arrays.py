@@ -2,10 +2,31 @@
 
 import json
 import shlex
+from dataclasses import dataclass
 from pathlib import Path
 
 from .engine import Steps
 from .models import SlurmScheduler, Task, Workflow
+
+
+@dataclass(frozen=True)
+class Callback:
+    """Only this notification crosses from compute node to submission host."""
+
+    directory: Path
+    run_id: str
+    command: tuple[str, ...]
+    timeout: int
+
+    def message(self, attempt: str) -> str:
+        return json.dumps(
+            {
+                "version": 1,
+                "directory": str(self.directory),
+                "run_id": self.run_id,
+                "attempt": attempt,
+            }
+        )
 
 
 def group(steps: Steps, addresses: list[str]) -> list[list[str]]:
@@ -48,8 +69,12 @@ mkdir "$attempt/started" || exit 75
 finish() {
     rc=$?
     trap - EXIT
-    printf '%s\n' "$rc" > "$attempt/exit.tmp" && mv "$attempt/exit.tmp" "$attempt/exit" ||
+    set +e
+    if printf '%s\n' "$rc" > "$attempt/exit.tmp" && mv "$attempt/exit.tmp" "$attempt/exit"; then
+        @NOTIFY@
+    else
         echo "Could not publish exit receipt" >&2
+    fi
     exit "$rc"
 }
 trap finish EXIT
@@ -59,13 +84,30 @@ bash -n "$attempt/payload.sh"
 bash "$attempt/payload.sh"
 """
 
+_NOTIFY = r"""@COMMAND@ <<< "$notice" > "$attempt/callback.log" 2>&1 || {
+            status=$?
+            case "$status" in
+                124|137) reason="timed out" ;;
+                *) reason="failed" ;;
+            esac
+            message="Slurm mediation callback $reason ($status). Run reconcile --apply on the submission host."
+            echo "$message" >> "$attempt/callback.log"
+            echo "$message" >&2
+        }"""
+
 
 def _identifier(value: str) -> None:
     if not value or value in {".", ".."} or "/" in value or not value.isprintable():
         raise ValueError(f"Invalid submission identifier {value!r}")
 
 
-def write_batch(shared: Path, token: str, entries: list[tuple[str, str, Path, str]]) -> Path:
+def write_batch(
+    shared: Path,
+    token: str,
+    entries: list[tuple[str, str, Path, str]],
+    *,
+    callback: Callback | None = None,
+) -> Path:
     """Freeze an index map, payloads and wrapper before the caller runs sbatch.
 
     Each entry holds a step address, unique attempt ID, absolute working directory
@@ -101,15 +143,22 @@ def write_batch(shared: Path, token: str, entries: list[tuple[str, str, Path, st
         index.append(
             {"index": number, "address": address, "attempt": attempt, "workdir": str(workdir)}
         )
+        notice = f"notice={shlex.quote(callback.message(attempt))}; " if callback else ""
         lines.append(
             f"    {number}) attempt={shlex.quote(str(directory))}; "
-            f"workdir={shlex.quote(str(workdir))} ;;"
+            f"{notice}workdir={shlex.quote(str(workdir))} ;;"
         )
 
     manifest = batch / "index.json"
     manifest.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
     manifest.chmod(0o400)
     wrapper = batch / "run.sh"
-    wrapper.write_text("\n".join(lines) + _RUN, encoding="utf-8")
+    notify = ":"
+    if callback:
+        command = shlex.join(
+            ["timeout", "-k", "1s", "--", f"{callback.timeout}s", *callback.command]
+        )
+        notify = _NOTIFY.replace("@COMMAND@", command)
+    wrapper.write_text("\n".join(lines) + _RUN.replace("@NOTIFY@", notify), encoding="utf-8")
     wrapper.chmod(0o500)
     return wrapper

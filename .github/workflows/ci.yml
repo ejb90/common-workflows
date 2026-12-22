@@ -14,7 +14,17 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
-      - run: uv run --locked pytest -q
+      - name: Test with pytest
+        run: uv run --locked pytest -q --cov=common_workflows --cov-branch --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
+      - name: Publish test results and coverage
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-py${{ matrix.python }}
+          path: |
+            junit.xml
+            coverage.xml
+          if-no-files-found: error
       - run: uv run --locked ruff check
       - run: uv run --locked ruff format --check
       - run: uv run --locked ty check src

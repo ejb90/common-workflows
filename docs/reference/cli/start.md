@@ -16,6 +16,15 @@ The positional file argument accepts one or more YAML paths. For example,
 YAML layers. Do not mix positional YAML paths with `--spec`. With `--python`,
 the Python object supplies the base definition and any YAML layers apply to it.
 
+A YAML layer may contain only a top-level `cfg` mapping. Pass a settings file
+before or after the workflow file to select values for `{{ cfg.name }}`
+references. A `cfg` value may read one named environment variable with
+`{$env: NAME}`. The resolved values are fixed when the specification loads.
+The JSON preview adds `cfg` for the effective values and `config_references`
+to map rendered fields to their `cfg` keys; the saved run snapshot records
+the same data. See [configuration values](../../examples/yaml.md#configuration-values)
+for quoting and path rules. There is no per-attempt rebinding.
+
 | Argument or option | Effect |
 | --- | --- |
 | `YAML_FILE...` | Merge one or more YAML files from left to right. |
@@ -37,8 +46,10 @@ leave the other branch ambiguous.
 
 `conduct` and `resume` print the status, run ID and directory. A successful
 or paused run returns exit code zero. A [Slurm handoff](../../guides/slurm.md) also
-returns zero with status `running`. Run `reconcile DIRECTORY --apply` on the
-submission host after jobs finish. A failed run returns a nonzero exit code. Inspect individual steps too if your success
+returns zero with status `running`. By default, run `reconcile DIRECTORY --apply`
+on the submission host after jobs finish. Sites that support an end-of-job
+callback can enable [automatic mediation](../../guides/slurm.md#automatic-mediation).
+A failed run returns a nonzero exit code. Inspect individual steps too if your success
 policy allows some failures.
 
 When a task [publishes a simulation result](../../concepts/results.md),

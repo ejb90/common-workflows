@@ -15,10 +15,10 @@ from typing import Any
 
 from sqlalchemy import Connection
 
-from . import archiving, batch, retries, slurm
+from . import archiving, batch, controller, journal, retries, slurm
 from .engine import PENDING, TERMINAL
 from .files import _directory, _within, verify
-from .models import BashScheduler, Task
+from .models import BashScheduler, Iterator, IteratorInput, Task
 from .reuse import prepare, publish
 from .store import Row, Store, now, observe, record, rows, run_row, status, step_row, update
 
@@ -233,6 +233,12 @@ def _perform_claim(db: Store, row: Row) -> None:
         if not _current(c, a, row["attempt"], PENDING[row["state"]]):
             return
         steps = db.execution(c)
+        candidate = (
+            journal.payload(c, a, steps)
+            if row["state"] == "ready"
+            and any(isinstance(item, IteratorInput) for item in steps[a].inputs)
+            else None
+        )
         meta = (
             retries.metadata(c, row["attempt"])
             if db.multiple and isinstance(steps[a], Task)
@@ -276,6 +282,7 @@ def _perform_claim(db: Store, row: Row) -> None:
                 steps,
                 db.workspace,
                 checks,
+                candidate=candidate,
                 capture=(
                     _within(db.directory, Path("result-inputs") / row["attempt"])
                     if isinstance(step, Task) and step.result and step.result.include_inputs
@@ -297,13 +304,15 @@ def _perform_claim(db: Store, row: Row) -> None:
                     db,
                     c,
                     a,
-                    "active" if step.children else "executable",
+                    "active" if step.children or isinstance(step, Iterator) else "executable",
                     source="staging",
                     evidence=facts(),
                     inputs=json.dumps(evidence),
                     started_ns=time.time_ns(),
                 )
         else:
+            if isinstance(step, Iterator) and not controller.assess(db, row, step, steps):
+                return
             outputs = verify(step, db.workspace, row["started_ns"], checks)
             captured = retries.capture(db, row, step) if isinstance(step, Task) else {}
             if isinstance(step, Task) and step.archive_from:
