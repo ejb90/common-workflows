@@ -114,7 +114,7 @@ A completed run keeps its existing status.
 
 Archive artifacts by result ID from a local result store. The producing run
 directory can be absent. The command verifies and copies the artifacts in the
-calling process and prints the archive directory.
+calling process and prints the published archive path.
 
 ```sh
 common-workflows archive-result RESULT_ID \
@@ -125,9 +125,17 @@ common-workflows archive-result RESULT_ID \
 | Option | Purpose |
 | --- | --- |
 | `--result-store PATH` | Required path to the local store that published the result. |
-| `--destination PATH` | Required archive root. Archives live at `PATH/<result_id>/<name>/`. |
+| `--destination PATH` | Required archive root. Directory archives live at `PATH/<result_id>/<name>/`. |
 | `--artifact NAME` | Select a published artifact by name. Repeat to select several, or omit to include all published artifacts. |
 | `--name NAME` | Archive name. Defaults to `default`. |
+| `--compression gzip` | Write `PATH/<result_id>/<name>.tar.gz`. |
+| `--container-mode OCTAL`, `--container-owner OWNER`, `--container-group GROUP` | Set metadata on the published directory or tar file. |
+| `--contents-mode OCTAL`, `--contents-directory-mode OCTAL` | Set permissions on archived output files or directories, respectively. |
+| `--contents-owner OWNER`, `--contents-group GROUP` | Set ownership on archived outputs. For gzip archives, the values go into the tar headers. |
+
+Pass owners and groups as names or numeric IDs. See the
+[archive settings](../../guides/files.md#set-archive-permissions-and-ownership)
+for directory layout and defaults.
 
 Repeating a command verifies and reuses a matching archive. A conflict or
 checksum mismatch returns a nonzero exit code. See the

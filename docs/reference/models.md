@@ -10,7 +10,8 @@
 | [`ParameterSpace`](helpers.md#run-a-parameter-grid) | `name`, `template`, `axes` | Workflow settings including `max_parallel` |
 | [`Suite`](helpers.md#run-a-suite-of-models) | `name`, `workflow`, `directories` | Workflow settings plus discovery and selection filters |
 | [`Database`](../concepts/database.md) | `path` to a new local file | `backend` defaults to `"sqlite"` |
-| [`Archive`](../guides/files.md#archive-outputs) | `name`, `destination` | `outputs` selects declared paths. Omit it for all outputs. |
+| [`Archive`](../guides/files.md#archive-outputs) | `name`, `destination` | `outputs` selects exact declared paths. [`include` and `exclude`](../guides/files.md#filter-outputs-with-glob-patterns) filter paths by glob. Set `compression="gzip"` for a tarball. `container` and `contents` take `ArchiveMetadata`. |
+| [`ArchiveMetadata`](../guides/files.md#set-archive-permissions-and-ownership) | None | `mode`, `directory_mode`, `owner`, `group`. Use `directory_mode` for archive contents only. |
 | `BashScheduler` | None in Python | `name`, `wallclock` in seconds or as a duration |
 
 See [concepts](../concepts.md) for admission and success rules. Tasks and workflows inherit their common fields from `Step`.

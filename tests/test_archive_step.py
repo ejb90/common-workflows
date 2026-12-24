@@ -21,11 +21,11 @@ def solve():
     )
 
 
-def workflow(destination, **options):
+def workflow(destination, *, profile_options=None, **options):
     save = cw.Task(
         name="save",
         archive_from=PRODUCER,
-        archive=cw.Archive(name="backup", destination=destination),
+        archive=cw.Archive(name="backup", destination=destination, **(profile_options or {})),
         **options,
     )
     sibling = cw.Task(name="analyse", commands=["cat ../../solve/answer > report"])
@@ -35,12 +35,15 @@ def workflow(destination, **options):
     )
 
 
-def test_archive_step_runs_with_next_sibling(backend, monkeypatch):
+@pytest.mark.parametrize("filtered", [False, True])
+def test_archive_step_runs_with_next_sibling(backend, monkeypatch, filtered):
     monkeypatch.setenv("CW_ARCHIVE_PYTHON", sys.executable)
     destination = backend.root / "backup"
     options = (
         {"scheduler": cw.SlurmScheduler(partition="archive")} if backend.name == "simulated" else {}
     )
+    if filtered:
+        options["profile_options"] = {"include": ["**/one"], "exclude": ["*.out"]}
     run = backend.submit(workflow(destination, **options), jobs=2)
     if backend.name == "simulated":
         pending = cw.inspect_run(run.directory)["steps"]
@@ -62,8 +65,12 @@ def test_archive_step_runs_with_next_sibling(backend, monkeypatch):
     assert manifest["address"] == PRODUCER
     assert manifest["attempt"] == rows[PRODUCER]["attempt"]
     assert manifest["run_id"] == run.id
-    assert manifest["outputs"] == json.loads(rows[PRODUCER]["outputs"])
-    assert (path / "files/answer").read_text() == "42\n"
+    if filtered:
+        assert set(manifest["outputs"]) == {"frames/one"}
+        assert not (path / "files/answer").exists()
+    else:
+        assert manifest["outputs"] == json.loads(rows[PRODUCER]["outputs"])
+        assert (path / "files/answer").read_text() == "42\n"
     assert (path / "files/frames/one").read_text() == "frame\n"
     assert (backend.work() / "study/after/analyse/report").read_text() == "42\n"
     steps = {step.address: step for step in cw.diagnose(run.directory).steps}
@@ -98,7 +105,8 @@ def test_archive_step_yaml(tmp_path):
 archives:
   backup:
     destination: "{destination}"
-    outputs: [answer]
+    include: ["**/answer"]
+    exclude: ["*.out"]
 workflow:
   name: study
   tasks:
@@ -110,7 +118,9 @@ workflow:
       archive: backup
 """)
     loaded, _ = cw.load_spec(spec)
-    profile = cw.Archive(name="backup", destination=destination, outputs=["answer"])
+    profile = cw.Archive(
+        name="backup", destination=destination, include=["**/answer"], exclude=["*.out"]
+    )
     assert loaded == cw.Workflow(
         name="study",
         tasks=[solve(), cw.Task(name="save", archive_from=PRODUCER, archive=profile)],

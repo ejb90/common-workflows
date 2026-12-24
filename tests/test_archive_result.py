@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import tarfile
 
 import pytest
 from click.testing import CliRunner
@@ -182,3 +183,39 @@ def test_archive_result_cli(stored_result, tmp_path):
     replay = runner.invoke(main, command)
     assert replay.exit_code == 0, replay.output
     assert replay.output.strip() == str(default)
+
+
+def test_archive_result_cli_compression_and_permissions(stored_result, tmp_path):
+    store, result = stored_result
+    destination = tmp_path / "backup"
+    output = CliRunner().invoke(
+        main,
+        [
+            "archive-result",
+            result.id,
+            "--result-store",
+            str(store),
+            "--destination",
+            str(destination),
+            "--compression",
+            "gzip",
+            "--container-mode",
+            "0640",
+            "--contents-mode",
+            "0440",
+            "--contents-directory-mode",
+            "0750",
+            "--contents-owner",
+            "12345",
+            "--contents-group",
+            "23456",
+        ],
+    )
+    archive = destination / result.id / "default.tar.gz"
+    assert output.exit_code == 0, output.output
+    assert output.output.strip() == str(archive)
+    assert archive.stat().st_mode & 0o777 == 0o640
+    with tarfile.open(archive, "r:gz") as bundle:
+        answer = bundle.getmember("files/answer")
+        assert (answer.mode, answer.uid, answer.gid) == (0o440, 12345, 23456)
+        assert bundle.getmember("files/frames").mode == 0o750

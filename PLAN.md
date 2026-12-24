@@ -98,12 +98,47 @@ job IDs. The token is already the Slurm job name. A controller can accept
 
 #### Archiving
 
+Step archive profiles support [include and exclude globs](history/archives.md#filter-verified-outputs).
+Step archives and result exports support [gzip TAR publication and metadata
+settings](history/archives.md#archive-format-and-metadata).
+
+#### Standalone archive utility
+
+- [ ] **Create and preview.** Add an archive CLI entry point for an existing
+  run's verified step attempt and preserve `archive-result` for stored results.
+  Share selection, compression and metadata settings with workflow profiles.
+  Add `--dry-run` to report selected and excluded paths, unmatched patterns,
+  destination, compression and requested metadata. Report empty selections
+  and conflicts. A dry run creates no archive or job and leaves the source
+  run and result store untouched.
+- [ ] **List, inspect and verify.** List archives for a run or result and show
+  provenance, relative paths, format and recorded digests. Support independent
+  verification of either archive format after the source run is gone. Provide
+  machine-readable output and distinct failure reporting for missing, corrupt
+  and unsupported archives.
+- [ ] **Submit an archive to Slurm.** Let the archive CLI select a named Slurm
+  scheduler profile from the workflow or layered configuration and submit the
+  archive as a standalone job. Reuse the scheduled archive worker and freeze
+  the source identity, digests, archive settings and effective scheduler
+  options before submission. Show the effective job options and destination
+  in `--dry-run` without calling Slurm. On submission, report the job ID and
+  provide a status path that distinguishes submission from verified archive
+  publication. Cover failure, cancellation and missing scheduler evidence
+  with simulated Slurm before an authorised cluster test.
+- [ ] **Restore.** Restore all or selected paths into an explicit destination
+  with a preview and clear collision handling. Verify checksums before making
+  restored data visible. Reject unsafe paths, links and special files. Keep
+  archived owner, group and permission restoration opt-in. Test interrupted
+  restores, conflicts, corruption and round trips from both formats.
+
+#### Archive integration and lifecycle
+
 - [ ] Register verified archives as additional result locations. Test reuse and
   forks after relocation without modifying historical runs.
 - [ ] Agree ingestion metadata and directory layout with `common-qa`, then
   implement and verify an export helper with an ingestion example.
-- [ ] Add supported compression formats and safe extraction. Reject corrupt
-  archives, traversal and unsafe links.
+- [ ] Evaluate additional compression formats against archive size, publication
+  and restore cost, and availability on the target systems.
 - [ ] Define retention and cleanup policies with preview commands and explicit
   destructive operations. Never remove the only verified copy.
 

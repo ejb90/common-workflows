@@ -221,3 +221,82 @@ def test_reconcile_after_archive_publication_before_commit(tmp_path, monkeypatch
     assert list(destination.rglob("manifest.json")) == [manifest]
     assert snapshot() == before
     assert (directory / "work/study/post/flag").read_text() == "done\n"
+
+
+def test_archive_globs_filter_verified_outputs(backend):
+    destination = backend.root / "backup"
+    profile = cw.Archive(
+        name="filtered",
+        destination=destination,
+        include=["**/*.csv", "*.yaml", "**/*.out"],
+        exclude=["**/*.out", "data/cache"],
+    )
+    workflow = cw.Workflow(
+        name="study",
+        tasks=[
+            cw.Task(
+                name="solve",
+                commands=[
+                    "mkdir -p data/deep data/cache scratch",
+                    "touch root.csv settings.yaml run.out",
+                    "touch data/deep/values.csv data/deep/config.yaml data/deep/run.out",
+                    "touch data/cache/old.csv scratch/unverified.csv",
+                ],
+                outputs=[
+                    cw.Output(path="root.csv"),
+                    cw.Output(path="settings.yaml"),
+                    cw.Output(path="run.out"),
+                    cw.Output(path="data", kind="directory"),
+                ],
+                archive=profile,
+            ),
+        ],
+    )
+    run = backend.submit(workflow)
+    rows = backend.settle(run.directory)
+    archive = destination / run.id / ADDRESS / rows[ADDRESS]["attempt"] / profile.name
+    expected = {"root.csv", "settings.yaml", "data/deep/values.csv"}
+    assert set(json.loads((archive / "manifest.json").read_text())["outputs"]) == expected
+    files = archive / "files"
+    assert {p.relative_to(files).as_posix() for p in files.rglob("*") if p.is_file()} == expected
+
+
+def test_archive_exclude_can_leave_no_outputs(tmp_path):
+    destination = tmp_path / "backup"
+    profile = cw.Archive(
+        name="filtered", destination=destination, outputs=["answer"], exclude=["answer"]
+    )
+    run = cw.conduct(study(profile), directory=tmp_path / "run")
+    assert run.status == "failed"
+    step = next(s for s in cw.diagnose(run.directory).steps if s.address == ADDRESS)
+    assert step.reason == "archive_failed"
+    assert not destination.exists()
+
+
+def test_filtered_archive_rejects_changed_verified_directory(tmp_path):
+    directory = tmp_path / "workspace"
+    data = directory / "data"
+    data.mkdir(parents=True)
+    (data / "keep.csv").write_text("verified")
+    excluded = data / "skip.out"
+    excluded.write_text("original")
+    outputs = {"data": archiving._fingerprint(data)}
+    profile = cw.Archive(name="filtered", destination=tmp_path / "backup", exclude=["**/*.out"])
+
+    def publish():
+        return archiving.publish(
+            profile, directory, outputs, run_id="run", address=ADDRESS, attempt="first"
+        )
+
+    excluded.write_text("changed")
+    with pytest.raises(ValueError, match="checksum"):
+        publish()
+    assert not profile.destination.exists()
+
+    excluded.write_text("original")
+    archive = publish()
+    assert publish() == archive
+    assert not (archive / "files/data/skip.out").exists()
+    (archive / "files/data/keep.csv").write_text("corrupt")
+    with pytest.raises(ValueError, match="checksum"):
+        publish()

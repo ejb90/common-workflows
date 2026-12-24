@@ -69,6 +69,24 @@ RelativePath = Annotated[PathValue, AfterValidator(_relative)]
 Key = Annotated[str, AfterValidator(_key)]
 
 
+def _permissions(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and re.fullmatch(r"[0-7]{3,4}", value):
+        value = int(value, 8)
+    if type(value) is not int or not 0 <= value <= 0o777:
+        raise ValueError("permissions must be an octal string or an integer from 0 to 0o777")
+    return value
+
+
+def _identity(value: object) -> object:
+    if value is None or (type(value) is int and 0 <= value < 2**32 - 1):
+        return value
+    if isinstance(value, str) and value.strip() and "\0" not in value:
+        return value
+    raise ValueError("expected a user or group name or a nonnegative POSIX ID")
+
+
 class _Spec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -262,25 +280,8 @@ class Input(_Spec):
             else _relative(destination)
         )
 
-    @field_validator("permissions", mode="before")
-    @classmethod
-    def _permissions(cls, value: object) -> int | None:
-        if value is None:
-            return None
-        if isinstance(value, str) and re.fullmatch(r"[0-7]{3,4}", value):
-            value = int(value, 8)
-        if type(value) is not int or not 0 <= value <= 0o777:
-            raise ValueError("permissions must be an octal string or an integer from 0 to 0o777")
-        return value
-
-    @field_validator("owner", "group", mode="before")
-    @classmethod
-    def _identity(cls, value: object) -> object:
-        if value is None or (type(value) is int and 0 <= value < 2**32 - 1):
-            return value
-        if isinstance(value, str) and value.strip() and "\0" not in value:
-            return value
-        raise ValueError("expected a user or group name or a nonnegative POSIX ID")
+    _permission_value = field_validator("permissions", mode="before")(_permissions)
+    _identity_value = field_validator("owner", "group", mode="before")(_identity)
 
     @model_validator(mode="after")
     def _staging(self) -> Self:
@@ -386,12 +387,33 @@ def _disjoint(paths: list[Path]) -> None:
             raise ValueError(f"conflicting destinations: {left} and {right}")
 
 
+class ArchiveMetadata(_Spec):
+    """Optional POSIX metadata for the archive container or copied outputs."""
+
+    mode: int | None = None
+    directory_mode: int | None = None
+    owner: str | int | None = None
+    group: str | int | None = None
+
+    _mode_value = field_validator("mode", "directory_mode", mode="before")(_permissions)
+    _identity_value = field_validator("owner", "group", mode="before")(_identity)
+
+
 class Archive(_Spec):
     """Publish selected verified step outputs to a local directory."""
 
     name: Key
     destination: PathValue
     outputs: list[RelativePath] | None = Field(default=None, min_length=1)
+    include: list[RelativePath] = Field(default_factory=list)
+    exclude: list[RelativePath] = Field(default_factory=list)
+    compression: Literal["gzip"] | None = None
+    container: ArchiveMetadata | None = None
+    contents: ArchiveMetadata | None = None
+
+    @property
+    def container_name(self) -> str:
+        return self.name + (".tar.gz" if self.compression else "")
 
     @field_validator("destination")
     @classmethod
@@ -402,9 +424,19 @@ class Archive(_Spec):
 
     @model_validator(mode="after")
     def _selection(self) -> Self:
+        if self.container and self.container.directory_mode is not None:
+            raise ValueError("archive container uses mode instead of directory_mode")
         if self.outputs:
             _disjoint(self.outputs)
         return self
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        fields = cast(dict[str, object], handler(self))
+        for name in ("include", "exclude", "compression", "container", "contents"):
+            if not fields.get(name):
+                fields.pop(name, None)
+        return fields
 
 
 def _archive_outputs(archives: list[Archive], outputs: list[Output]) -> None:
@@ -464,6 +496,9 @@ class Step(_Spec, ABC):
         if self.archives:
             if len({profile.name for profile in self.archives}) != len(self.archives):
                 raise ValueError("duplicate archive name")
+            containers = {profile.destination / profile.container_name for profile in self.archives}
+            if len(containers) != len(self.archives):
+                raise ValueError("archive profiles must have distinct container paths")
             if not isinstance(self, Task) or self.archive_from is None:
                 _archive_outputs(self.archives, self.outputs)
         destinations = [item.destination for item in self.inputs if not item.glob]

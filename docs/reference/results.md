@@ -48,8 +48,8 @@ See the [scheduled archive example](../examples/cookbook/runs/archive-step.md).
 
 ## Archive a stored result
 
-`archive_result(result_id, *, result_store, destination, artifacts=None, name="default")`
-returns the archive directory as a `Path`. Supply the local result store and
+`archive_result(result_id, *, result_store, destination, artifacts=None, name="default", compression=None, container=None, contents=None)`
+returns the published directory or gzip file as a `Path`. Supply the local result store and
 archive root as paths. `artifacts` selects published artifact names. Omit it
 to copy all published artifacts. The producing run directory is optional.
 
@@ -71,6 +71,9 @@ archive = archive_result(
 
 The function verifies the stored artifact checksums and writes
 `<destination>/<result_id>/<name>/manifest.json` and the selected artifacts
-under `files/`. A repeat verifies and reuses a matching archive. Conflicting
-or altered contents raise an error. See the
+under `files/`. With `compression="gzip"`, both entries are inside
+`<destination>/<result_id>/<name>.tar.gz`. Pass `ArchiveMetadata` to
+`container` or `contents` to set the corresponding permissions or ownership.
+A repeat verifies and reuses a matching archive. Conflicting or altered
+contents raise an error. See the [archive settings](../guides/files.md#set-archive-permissions-and-ownership) and
 [stored result example](../examples/cookbook/runs/archive.md#archive-by-result-id).

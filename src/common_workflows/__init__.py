@@ -7,6 +7,7 @@ from .history import attempts
 from .local import reconcile
 from .models import (
     Archive,
+    ArchiveMetadata,
     BashScheduler,
     CheckpointInput,
     Database,
@@ -37,6 +38,7 @@ from .suite import Suite
 
 __all__ = [
     "Archive",
+    "ArchiveMetadata",
     "Artifact",
     "BashScheduler",
     "Bisection",

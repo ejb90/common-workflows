@@ -151,19 +151,23 @@ def _inputs(
     return mapped
 
 
-def _fingerprint(path: Path) -> str:
+def _fingerprint(path: Path, inventory: dict[Path, str] | None = None) -> str:
     """Hash files and directory trees without reading devices or following links."""
     mode = path.lstat().st_mode
     if stat.S_ISREG(mode):
         with path.open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
-    if not stat.S_ISDIR(mode):
+            fingerprint = hashlib.file_digest(stream, "sha256").hexdigest()
+    elif stat.S_ISDIR(mode):
+        digest = hashlib.sha256()
+        for child in sorted(path.iterdir()):
+            digest.update(os.fsencode(child.name) + b"\0")
+            digest.update(_fingerprint(child, inventory).encode("ascii"))
+        fingerprint = "directory:" + digest.hexdigest()
+    else:
         raise ValueError(f"Expected regular file or directory, got {stat.filemode(mode)}: {path}")
-    digest = hashlib.sha256()
-    for child in sorted(path.iterdir()):
-        digest.update(os.fsencode(child.name) + b"\0")
-        digest.update(_fingerprint(child).encode("ascii"))
-    return "directory:" + digest.hexdigest()
+    if inventory is not None:
+        inventory[path] = fingerprint
+    return fingerprint
 
 
 def check_inputs(address: str, steps: Steps, workspace: Path) -> dict[str, str]:

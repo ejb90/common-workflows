@@ -179,17 +179,128 @@ destination writable from the submission host. Keep it separate from the
 run directory, database and shared workspace.
 
 The runner publishes each archive at the end of output verification.
-A publication failure prevents the step from succeeding. Each
+A publication failure prevents the step from succeeding. By default,
 `<destination>/<run_id>/<step_address>/<attempt>/<name>/` contains a
 `manifest.json` and a `files/` tree preserving the relative output paths.
+With `compression: gzip`, the same attempt directory contains a single
+`<name>.tar.gz` with the manifest and files tree inside it.
 Use `common-workflows diagnose DIRECTORY --step ADDRESS` to find the published
-paths. The runner verifies each copy before publishing it by directory rename.
+paths. The runner verifies each copy before publishing it atomically.
 If a later archive fails, earlier copies remain available. The failure reason
 is `archive_failed` and an output verification retry policy will not rerun the
 command. A fork reuses successful prerequisites without archiving them again.
 
 See [Archive verified outputs](../examples/cookbook/runs/archive.md) for
 a full backup and a smaller summary from the same task.
+
+### Filter outputs with glob patterns
+
+Set `include` to keep paths that match any of its patterns. Set `exclude`
+to drop paths that match any of its patterns, even if they also match
+`include`. Omit `include` to start with every path in scope. The scope is
+all declared outputs by default, or the exact declared paths listed in the
+profile's `outputs`. Filters can select individual files inside declared
+directory outputs.
+
+Patterns are case-sensitive and relative to the producing step's directory.
+`*` matches within a path component and `**` matches zero or more directory
+levels. For example, `"*.yaml"` matches only top-level YAML files, while
+`"**/*.csv"` matches CSV files at any depth. A pattern that matches a directory
+also applies to its descendants. The archive fails if filtering leaves
+no matches. Matching empty directories are kept, and names beginning with
+`.` are matched by the same rules as other names.
+
+=== "YAML"
+
+    Define the profile, then set `archive: summary` on the producing step.
+
+    ```yaml
+    archives:
+      summary:
+        destination: archives
+        include: ["**/*.csv", "*.yaml"]
+        exclude: ["**/*.out", "scratch"]
+    ```
+
+=== "Python"
+
+    Assign this profile to the producing step's `archive` field.
+
+    ```python
+    from pathlib import Path
+
+    from common_workflows import Archive
+
+    summary = Archive(
+        name="summary",
+        destination=Path("archives"),
+        include=["**/*.csv", "*.yaml"],
+        exclude=["**/*.out", "scratch"],
+    )
+    ```
+
+### Set archive permissions and ownership
+
+Set `container` to apply metadata to the outer archive directory or
+`.tar.gz` file on the filesystem. Set `contents` to apply metadata to the
+archived output tree. For a gzip archive, `contents` sets the tar member
+headers and the outer file defaults to mode `0600`.
+
+- `container.mode` sets permissions on the outer directory or gzip file.
+- `contents.mode` sets file permissions and `contents.directory_mode` sets
+  directory permissions under `files/`.
+- `owner` and `group` accept account names or numeric user and group IDs.
+  Under `contents`, they apply to both files and directories. Filesystem
+  ownership changes require the publisher to have the corresponding privileges.
+  Give the publisher and any scheduled archive verifier read access to archive
+  files and search access to archive directories.
+
+Quote octal permission strings in YAML, such as `"0640"`. The manifest
+uses its default metadata.
+
+This YAML profile publishes a directory and applies metadata to its contents.
+
+```yaml
+archives:
+  review:
+    destination: archives
+    contents:
+      mode: "0640"
+      directory_mode: "0750"
+```
+
+These profiles publish a gzip file and set permissions on both the file and
+its tar members.
+
+=== "YAML"
+
+    ```yaml
+    archives:
+      review:
+        destination: archives
+        compression: gzip
+        container:
+          mode: "0640"
+        contents:
+          mode: "0640"
+          directory_mode: "0750"
+    ```
+
+=== "Python"
+
+    ```python
+    from pathlib import Path
+
+    from common_workflows import Archive, ArchiveMetadata
+
+    review = Archive(
+        name="review",
+        destination=Path("archives"),
+        compression="gzip",
+        container=ArchiveMetadata(mode="0640"),
+        contents=ArchiveMetadata(mode="0640", directory_mode="0750"),
+    )
+    ```
 
 ### Schedule a separate archive task
 
@@ -198,6 +309,10 @@ Use `archive_from` with a full producer address and supply one or more
 first. Profiles select paths from the producer's declared outputs. The
 archive task uses ordinary scheduler and retry settings and reports its
 archive paths in its own diagnostics.
+
+For profiles with glob filters, the submission host also needs read access
+to the producer's outputs so it can recompute their checksums when verifying
+the archive inventory.
 
 See the [Python and YAML archive step](../examples/cookbook/runs/archive-step.md)
 and [Slurm worker requirements](slurm.md#run-an-archive-step-on-slurm).

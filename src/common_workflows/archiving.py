@@ -1,12 +1,20 @@
 """Publish immutable, independently verified copies of step outputs or result artifacts."""
 
+import gzip
+import hashlib
 import json
+import os
+import stat
+import tarfile
+import zlib
 from collections.abc import Sequence
+from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from .files import _copy, _fingerprint, _within
-from .models import Archive, _disjoint, _key, _relative
+from .models import Archive, ArchiveMetadata, _disjoint, _key, _relative
 from .results import LocalResultStore, _check_root, _checked
 
 
@@ -30,35 +38,86 @@ def _validate(root: Path, manifest: bytes, selected: dict[Path, str]) -> None:
     files = _within(root, Path("files"))
     _verify(files, selected)
     # Directory output digests already cover their complete contents.
+    for parent, expected in _parents(selected).items():
+        if {p.name for p in (files / parent).iterdir()} != expected:
+            raise ValueError(f"Unexpected archive contents: {files / parent}")
+
+
+def _parents(selected: dict[Path, str]) -> dict[Path, set[str]]:
     parents: dict[Path, set[str]] = {}
     for path in selected:
         while path.parts:
             parents.setdefault(path.parent, set()).add(path.name)
             path = path.parent
-    for parent, expected in parents.items():
-        if {p.name for p in (files / parent).iterdir()} != expected:
-            raise ValueError(f"Unexpected archive contents: {files / parent}")
+    return parents
 
 
 def _step_archive(
     archive: Archive,
     outputs: dict[str, str],
+    directory: Path | None,
     *,
     run_id: str,
     address: str,
     attempt: str,
 ) -> tuple[Path, dict[Path, str], dict[str, object]]:
-    relative = Path(_key(run_id)) / _relative(Path(address)) / _key(attempt) / _key(archive.name)
+    relative = (
+        Path(_key(run_id)) / _relative(Path(address)) / _key(attempt) / archive.container_name
+    )
     paths = archive.outputs if archive.outputs is not None else [Path(name) for name in outputs]
     if not paths or any(str(path) not in outputs for path in paths):
         raise ValueError("Archive requires verified outputs")
     _disjoint(paths)
     selected = {_relative(path): outputs[str(path)] for path in paths}
+    if archive.include or archive.exclude:
+        if directory is None:
+            raise ValueError("Filtered archive requires the verified source workspace")
+        selected = _filter_outputs(archive, directory, selected)
     return (
         _within(archive.destination, relative),
         selected,
         {"run_id": run_id, "address": address, "attempt": attempt, "name": archive.name},
     )
+
+
+def _matches(path: Path, pattern: Path) -> bool:
+    """Match a relative path, inheriting a directory match for its descendants."""
+    positions = {0}
+    for part in path.parts:
+        next_positions: set[int] = set()
+        for position in positions:
+            while position < len(pattern.parts) and pattern.parts[position] == "**":
+                next_positions.add(position)
+                position += 1
+            if position == len(pattern.parts):
+                return True
+            if fnmatchcase(part, pattern.parts[position]):
+                next_positions.add(position + 1)
+        positions = next_positions
+    return any(all(part == "**" for part in pattern.parts[i:]) for i in positions)
+
+
+def _filter_outputs(archive: Archive, directory: Path, roots: dict[Path, str]) -> dict[Path, str]:
+    inventory: dict[Path, str] = {}
+    for path, digest in roots.items():
+        source = _within(directory, path)
+        if _fingerprint(source, inventory) != digest:
+            raise ValueError(f"Archive checksum mismatch: {source}")
+
+    # Parent directories are created by copying their selected entries.
+    parents = {path.parent for path in inventory}
+    selected = {}
+    for source, digest in inventory.items():
+        if source in parents:
+            continue
+        path = source.relative_to(directory)
+        if any(_matches(path, pattern) for pattern in archive.exclude):
+            continue
+        if not archive.include or any(_matches(path, pattern) for pattern in archive.include):
+            selected[path] = digest
+    if not selected:
+        raise ValueError(f"Archive {archive.name} filters selected no verified outputs")
+    return selected
 
 
 def publish(
@@ -72,18 +131,27 @@ def publish(
 ) -> Path:
     """Publish by same-filesystem rename. Replays must match the original inventory."""
     target, selected, provenance = _step_archive(
-        archive, outputs, run_id=run_id, address=address, attempt=attempt
+        archive, outputs, directory, run_id=run_id, address=address, attempt=attempt
     )
-    return _publish(target, directory, selected, provenance)
+    return _publish(target, directory, selected, provenance, archive)
 
 
 def verified_location(
-    archive: Archive, outputs: dict[str, str], *, run_id: str, address: str, attempt: str
+    archive: Archive,
+    outputs: dict[str, str],
+    *,
+    run_id: str,
+    address: str,
+    attempt: str,
+    directory: Path | None = None,
 ) -> Path:
-    """Check the worker's inventory without repeating the transfer or hashing on the submit host."""
+    """Check the worker's inventory against the expected verified selection."""
     target, selected, provenance = _step_archive(
-        archive, outputs, run_id=run_id, address=address, attempt=attempt
+        archive, outputs, directory, run_id=run_id, address=address, attempt=attempt
     )
+    if archive.compression or archive.container or archive.contents:
+        _validate_profile(target, _manifest(selected, provenance), selected, archive)
+        return target
     _check_root(target)
     inventory = _within(target, Path("manifest.json"))
     if not inventory.is_file() or inventory.read_bytes() != _manifest(selected, provenance):
@@ -101,9 +169,18 @@ def archive_result(
     destination: Path,
     artifacts: Sequence[str] | None = None,
     name: str = "default",
+    compression: Literal["gzip"] | None = None,
+    container: ArchiveMetadata | None = None,
+    contents: ArchiveMetadata | None = None,
 ) -> Path:
     """Archive named artifacts from a local result store without accessing the producing run."""
-    profile = Archive(name=name, destination=destination)
+    profile = Archive(
+        name=name,
+        destination=destination,
+        compression=compression,
+        container=container,
+        contents=contents,
+    )
     store = LocalResultStore(result_store)
     manifest = store.get(result_id)
     names = list(manifest.artifacts) if artifacts is None else artifacts
@@ -116,7 +193,7 @@ def archive_result(
     except KeyError as exc:
         raise ValueError(f"Unknown result artifact {exc} in {result_id}") from exc
     _disjoint([manifest.artifacts[key].path for key in names])
-    target = _within(profile.destination, Path(result_id) / profile.name)
+    target = _within(profile.destination, Path(result_id) / profile.container_name)
     _check_root(target)
     root = store.root.resolve()
     archive_path = target.resolve()
@@ -137,6 +214,7 @@ def archive_result(
             "name": profile.name,
             "artifacts": {key: str(item.path) for key, item in artifacts_by_name.items()},
         },
+        profile,
     )
 
 
@@ -155,8 +233,204 @@ def _manifest(selected: dict[Path, str], provenance: dict[str, object]) -> bytes
     ).encode()
 
 
+def _metadata(settings: ArchiveMetadata | None) -> tuple[int | None, int | None, int | None]:
+    if settings is None:
+        return None, None, None
+    import grp
+    import pwd
+
+    try:
+        uid = (
+            pwd.getpwnam(settings.owner).pw_uid
+            if isinstance(settings.owner, str)
+            else settings.owner
+        )
+        gid = (
+            grp.getgrnam(settings.group).gr_gid
+            if isinstance(settings.group, str)
+            else settings.group
+        )
+    except KeyError as exc:
+        raise ValueError(f"Unknown archive user or group: {exc}") from exc
+    return settings.mode, uid, gid
+
+
+def _content_metadata(
+    settings: ArchiveMetadata | None,
+) -> tuple[tuple[int | None, int | None, int | None], tuple[int | None, int | None, int | None]]:
+    mode, uid, gid = _metadata(settings)
+    directory_mode = settings.directory_mode if settings is not None else None
+    return (mode, uid, gid), (directory_mode, uid, gid)
+
+
+def _check_metadata(
+    label: Path,
+    actual: tuple[int, int, int],
+    expected: tuple[int | None, int | None, int | None],
+) -> None:
+    if any(
+        value is not None and value != observed
+        for value, observed in zip(expected, actual, strict=True)
+    ):
+        raise ValueError(f"Conflicting archive metadata: {label}")
+
+
+def _file_metadata(path: Path) -> tuple[int, int, int]:
+    info = path.lstat()
+    return stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid
+
+
+def _set_metadata(path: Path, settings: tuple[int | None, int | None, int | None]) -> None:
+    mode, uid, gid = settings
+    if uid is not None or gid is not None:
+        os.chown(
+            path, -1 if uid is None else uid, -1 if gid is None else gid, follow_symlinks=False
+        )
+    if mode is not None:
+        os.chmod(path, mode, follow_symlinks=False)
+    _check_metadata(path, _file_metadata(path), settings)
+
+
+def _write_tar(path: Path, staged: Path, profile: Archive) -> None:
+    file_metadata, dir_metadata = _content_metadata(profile.contents)
+
+    def metadata(member: tarfile.TarInfo) -> tarfile.TarInfo:
+        if member.name != "manifest.json":
+            mode, uid, gid = dir_metadata if member.isdir() else file_metadata
+            if mode is not None:
+                member.mode = mode
+            if uid is not None:
+                member.uid = uid
+                member.uname = ""
+            if gid is not None:
+                member.gid = gid
+                member.gname = ""
+        return member
+
+    with tarfile.open(path, "x:gz") as archive:
+        archive.add(staged / "manifest.json", arcname="manifest.json", filter=metadata)
+        archive.add(staged / "files", arcname="files", filter=metadata)
+
+
+def _validate_tar(path: Path, manifest: bytes, selected: dict[Path, str], profile: Archive) -> None:
+    file_metadata, dir_metadata = _content_metadata(profile.contents)
+    entries: dict[Path, str | None] = {}
+    inventory_seen = False
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f"Expected regular compressed archive: {path}")
+    try:
+        with gzip.open(path, "rb") as compressed:
+            with tarfile.open(fileobj=compressed, mode="r:") as archive:
+                for member in archive:
+                    name = _relative(Path(member.name))
+                    if (
+                        str(name) != member.name
+                        or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE)
+                        or member.sparse is not None
+                        or member.size < 0
+                        or (member.isdir() and member.size)
+                    ):
+                        raise ValueError(f"Unsafe archive member: {member.name}")
+                    if name == Path("manifest.json"):
+                        if inventory_seen or not member.isfile() or member.size != len(manifest):
+                            raise ValueError(f"Conflicting archive manifest: {path}")
+                        stream = archive.extractfile(member)
+                        assert stream is not None
+                        with stream:
+                            if stream.read() != manifest:
+                                raise ValueError(f"Conflicting archive manifest: {path}")
+                        inventory_seen = True
+                        continue
+                    if not name.is_relative_to("files") or name in entries:
+                        raise ValueError(f"Unexpected archive member: {member.name}")
+                    _check_metadata(
+                        name,
+                        (member.mode, member.uid, member.gid),
+                        dir_metadata if member.isdir() else file_metadata,
+                    )
+                    if member.isdir():
+                        entries[name] = None
+                    else:
+                        stream = archive.extractfile(member)
+                        assert stream is not None
+                        fingerprint = hashlib.sha256()
+                        size = 0
+                        with stream:
+                            while block := stream.read(128 * 1024):
+                                fingerprint.update(block)
+                                size += len(block)
+                        if size != member.size:
+                            raise ValueError(f"Truncated archive member: {name}")
+                        entries[name] = fingerprint.hexdigest()
+                end = archive.offset
+            # Read the tar terminator and padding and check the gzip integrity trailer.
+            compressed.seek(end)
+            trailer_size = 0
+            while block := compressed.read(128 * 1024):
+                if block.strip(b"\0"):
+                    raise ValueError(f"Unexpected data after archive inventory: {path}")
+                trailer_size += len(block)
+            if trailer_size < 1024 or trailer_size % 512:
+                raise ValueError(f"Invalid tar padding: {path}")
+    except (tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile) as exc:
+        raise ValueError(f"Invalid compressed archive: {path}") from exc
+
+    files = Path("files")
+    if not inventory_seen or files not in entries or entries[files] is not None:
+        raise ValueError(f"Missing archive manifest or files directory: {path}")
+    children: dict[Path, list[Path]] = {}
+    for name in entries:
+        if name != files:
+            if name.parent not in entries or entries[name.parent] is not None:
+                raise ValueError(f"Missing archive directory: {name.parent}")
+            children.setdefault(name.parent, []).append(name)
+
+    actual: dict[Path, str] = {}
+    for name in sorted(entries, key=lambda name: len(name.parts), reverse=True):
+        fingerprint = entries[name]
+        if fingerprint is None:
+            digest = hashlib.sha256()
+            for child in sorted(children.get(name, [])):
+                digest.update(os.fsencode(child.name) + b"\0")
+                digest.update(actual[child].encode("ascii"))
+            fingerprint = "directory:" + digest.hexdigest()
+        actual[name] = fingerprint
+    for name, digest in selected.items():
+        if actual.get(files / name) != digest:
+            raise ValueError(f"Archive checksum mismatch: {path}: {name}")
+    expected_parents = _parents(selected)
+    for folder, names in expected_parents.items():
+        if {child.name for child in children.get(files / folder, [])} != names:
+            raise ValueError(f"Unexpected archive contents: {path}: {folder}")
+
+
+def _validate_profile(
+    target: Path, manifest: bytes, selected: dict[Path, str], profile: Archive
+) -> None:
+    _check_root(target)
+    if target.is_symlink():
+        raise ValueError(f"Unexpected symbolic link: {target}")
+    _check_metadata(target, _file_metadata(target), _metadata(profile.container))
+    if profile.compression:
+        _validate_tar(target, manifest, selected, profile)
+    else:
+        _validate(target, manifest, selected)
+        if profile.contents is not None:
+            file_metadata, dir_metadata = _content_metadata(profile.contents)
+            files = target / "files"
+            _check_metadata(files, _file_metadata(files), dir_metadata)
+            for path in files.rglob("*"):
+                _check_metadata(
+                    path, _file_metadata(path), dir_metadata if path.is_dir() else file_metadata
+                )
+
+
 def _publish(
-    target: Path, directory: Path, selected: dict[Path, str], provenance: dict[str, object]
+    target: Path,
+    directory: Path,
+    selected: dict[Path, str],
+    provenance: dict[str, object],
+    profile: Archive,
 ) -> Path:
     _check_root(target)
     source = directory.resolve()
@@ -164,7 +438,7 @@ def _publish(
         raise ValueError("Archive destination overlaps the source workspace")
     manifest = _manifest(selected, provenance)
     _verify(directory, selected)
-    if not target.exists():
+    if not target.exists() and not target.is_symlink():
         target.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=target.parent) as temporary:
             pending = Path(temporary) / "archive"
@@ -172,14 +446,34 @@ def _publish(
             for path in selected:
                 _copy(_within(directory, path), pending / "files" / path)
             (pending / "manifest.json").write_bytes(manifest)
-            _validate(pending, manifest, selected)
             _verify(directory, selected)
-            if not target.exists():
+            if profile.compression:
+                packed = Path(temporary) / "archive.tar.gz"
+                _write_tar(packed, pending, profile)
+                mode, uid, gid = _metadata(profile.container)
+                _set_metadata(packed, (0o600 if mode is None else mode, uid, gid))
+                _validate_profile(packed, manifest, selected, profile)
+                try:
+                    os.link(packed, target)
+                except FileExistsError:
+                    pass
+                else:
+                    return target
+            elif not target.exists() and not target.is_symlink():
+                if profile.contents is not None:
+                    file_metadata, dir_metadata = _content_metadata(profile.contents)
+                    files = pending / "files"
+                    for path in sorted(files.rglob("*"), key=lambda item: -len(item.parts)):
+                        _set_metadata(path, dir_metadata if path.is_dir() else file_metadata)
+                    _set_metadata(files, dir_metadata)
+                _set_metadata(pending, _metadata(profile.container))
+                _validate_profile(pending, manifest, selected, profile)
                 try:
                     pending.rename(target)
                 except OSError:
-                    # A concurrent publisher may have won the rename.
                     if not target.exists():
                         raise
-    _validate(target, manifest, selected)
+                else:
+                    return target
+    _validate_profile(target, manifest, selected, profile)
     return target

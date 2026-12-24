@@ -17,7 +17,15 @@ from . import api, batch, local, slurm
 from .diagnostics import diagnose, export_diagnostics, render_report
 from .engine import Steps
 from .history import all_attempts
-from .models import Database, SlurmScheduler, Task, _definition, resolve, warnings_for
+from .models import (
+    ArchiveMetadata,
+    Database,
+    SlurmScheduler,
+    Task,
+    _definition,
+    resolve,
+    warnings_for,
+)
 from .specification import SpecificationMetadata, SuiteFilters, load_spec
 from .store import Store
 from .viz import load_view, render_steps
@@ -123,6 +131,12 @@ def report(run: api.Run) -> None:
         )
 
 
+def _archive_identity(value: str | None) -> int | str | None:
+    if value is not None and value.isascii() and value.isdecimal():
+        return int(value)
+    return value
+
+
 @main.command()
 @verbose
 @click.argument("result_id", help="ID of a published simulation result.")
@@ -140,14 +154,45 @@ def report(run: api.Run) -> None:
 )
 @click.option("--artifact", "artifacts", multiple=True, help="Select a named artifact. Repeatable.")
 @click.option("--name", default="default", show_default=True, help="Archive profile name.")
+@click.option("--compression", type=click.Choice(["gzip"]), help="Write a compressed tar file.")
+@click.option("--container-mode", help="Octal permissions for the archive directory or tar file.")
+@click.option("--container-owner", help="Owner name or numeric UID for the archive container.")
+@click.option("--container-group", help="Group name or numeric GID for the archive container.")
+@click.option("--contents-mode", help="Octal permissions for output files.")
+@click.option("--contents-directory-mode", help="Octal permissions for output directories.")
+@click.option(
+    "--contents-owner", help="Owner name or numeric UID for output files and directories."
+)
+@click.option(
+    "--contents-group", help="Group name or numeric GID for output files and directories."
+)
 def archive_result(
     result_id: str,
     result_store: Path,
     destination: Path,
     artifacts: tuple[str, ...],
     name: str,
+    compression: Literal["gzip"] | None,
+    container_mode: str | None,
+    container_owner: str | None,
+    container_group: str | None,
+    contents_mode: str | None,
+    contents_directory_mode: str | None,
+    contents_owner: str | None,
+    contents_group: str | None,
 ) -> None:
     """Archive verified artifacts directly from a stored simulation result."""
+    container = ArchiveMetadata(
+        mode=container_mode,
+        owner=_archive_identity(container_owner),
+        group=_archive_identity(container_group),
+    )
+    contents = ArchiveMetadata(
+        mode=contents_mode,
+        directory_mode=contents_directory_mode,
+        owner=_archive_identity(contents_owner),
+        group=_archive_identity(contents_group),
+    )
     click.echo(
         api.archive_result(
             result_id,
@@ -155,6 +200,9 @@ def archive_result(
             destination=destination,
             artifacts=artifacts or None,
             name=name,
+            compression=compression,
+            container=container if container.model_dump(exclude_none=True) else None,
+            contents=contents if contents.model_dump(exclude_none=True) else None,
         )
     )
 

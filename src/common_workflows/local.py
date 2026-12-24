@@ -325,6 +325,7 @@ def _perform_claim(db: Store, row: Row) -> None:
                         run_id=request.run_id,
                         address=request.address,
                         attempt=request.attempt,
+                        directory=request.directory,
                     )
                     extra.setdefault("archives", {})[profile.name] = str(location)
             elif step.archives or (isinstance(step, Task) and step.result):

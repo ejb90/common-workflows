@@ -23,10 +23,11 @@ task = Task(
 )
 ```
 
-The runner writes each archive under
-`<destination>/<run_id>/<step_address>/<attempt>/<name>/`. It includes a
-versioned `manifest.json` with the run, step and attempt identity and SHA-256
-checksums. Files retain paths relative to the step workspace.
+The runner writes each archive under `<destination>/<run_id>/<step_address>/<attempt>/`
+as a `<name>/` directory by default, or as `<name>.tar.gz` with gzip
+compression enabled. Both layouts include a versioned `manifest.json` with
+the run, step and attempt identity and SHA-256 checksums. Files retain paths
+relative to the step workspace under `files/`.
 
 Publication happens on the submission host during verification, after output
 checks and before the step succeeds. If publication fails, the step fails

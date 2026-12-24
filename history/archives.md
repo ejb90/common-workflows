@@ -70,3 +70,33 @@ partition while analysis remained eligible on a separate job. All 11 archive
 step cases passed on Python 3.12, 3.13 and 3.14. The [cookbook example](../docs/examples/cookbook/runs/archive-step.md)
 also passed Python and YAML equivalence checks. Real transfer partition acceptance remains
 in the [Gate 5 checklist](../PLAN.md#gate-5-acceptance).
+
+## Filter verified outputs
+
+Step and scheduled archive profiles can use `include` and `exclude` patterns
+within the verified outputs selected by the profile. Filtered archives record
+the selected paths and their digests in the existing manifest format. File
+digests inside a declared output directory are collected while rechecking the
+directory fingerprint against the producer's evidence. Scheduled archive
+verification uses the same verified inventory on the submission host.
+
+See the [archive guide](../docs/guides/files.md#archive-outputs) for pattern
+syntax and examples. The 49 archive regressions passed with local Bash and
+simulated Slurm, including scheduled filtering, replay and checksum failures.
+A fresh wheel installation created a run database and published a filtered
+archive with the expected files. The strict documentation build passed.
+
+## Archive format and metadata
+
+Step profiles and result exports can publish a gzip-compressed tar file or
+use the existing directory layout. The gzip file contains the same manifest
+and relative output paths. Publication and replay verify member paths and
+digests without extracting the tar. The container and output tree can take
+separate POSIX metadata settings. For gzip publication, output metadata is
+stored in tar headers. Filesystem metadata applies to published copies.
+
+See [archive permissions and ownership](../docs/guides/files.md#set-archive-permissions-and-ownership)
+and the [result export options](../docs/reference/cli/control.md#archive-result).
+The focused pytest runs covered plain and gzip archives, local and simulated
+Slurm execution, permissions, ownership, result export and corrupt or unsafe
+tar members. The format and result CLI cases passed on Python 3.12–3.14.
