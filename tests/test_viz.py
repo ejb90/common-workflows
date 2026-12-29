@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from click import unstyle
 from click.testing import CliRunner
 
 from common_workflows import inspect_run
@@ -17,10 +18,11 @@ FILTER = "COMMON_WORKFLOWS_VIZ_FILTER"
 def invoke(*args, error=False):
     result = CliRunner().invoke(main, list(map(str, args)), env={"COLUMNS": "160"})
     if error:
-        assert result.exit_code != 0 and "╭─ Error" in result.output, result.output
+        assert result.exit_code != 0 and "╭─ Error" in unstyle(result.output), result.output
     else:
         assert result.exit_code == 0, (result.output, result.exception)
-    return result.output
+    # Preserve raw machine output so ANSI escapes still fail JSON checks.
+    return result.output if "--json" in args else unstyle(result.output)
 
 
 @pytest.fixture(scope="module")

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from click import unstyle
 from click.testing import CliRunner
 
 from common_workflows import resolve, slurm
@@ -287,4 +288,4 @@ def test_invalid_python_definition_reports_cli_error(tmp_path, reference):
     write(tmp_path / "file.py", "invalid = 1")
     result = CliRunner().invoke(main, ["conduct", "--python", str(tmp_path / reference)])
     assert result.exit_code == 1
-    assert "╭─ Error" in result.output
+    assert "╭─ Error" in unstyle(result.output)

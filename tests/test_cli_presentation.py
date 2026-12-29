@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 
+from click import unstyle
 from click.testing import CliRunner
 from rich_click import RichGroup
 
@@ -38,7 +39,9 @@ def test_conduct_help_explains_every_input():
         "--jobs": "Maximum concurrent local actions",
     }
     for name, description in descriptions.items():
-        line = next(line for line in result.output.splitlines() if line.startswith(f"│ {name} "))
+        line = next(
+            line for line in unstyle(result.output).splitlines() if line.startswith(f"│ {name} ")
+        )
         assert description in line, (name, line)
 
 
@@ -80,3 +83,16 @@ def test_no_color_keeps_human_status_plain(tmp_path):
     assert result.exit_code == 0, result.output
     assert "succeeded" in result.stdout
     assert "\x1b[" not in result.stdout
+
+
+def test_coloured_usage_error_keeps_readable_message():
+    result = CliRunner().invoke(
+        main,
+        ["conduct", str(EXAMPLES / "local.yaml"), "--compact"],
+        color=True,
+        env={"FORCE_COLOR": "1", "NO_COLOR": None},
+    )
+    assert result.exit_code != 0
+    assert "\x1b[" in result.output
+    assert "╭─ Error" in unstyle(result.output)
+    assert "--compact requires --dry-run" in unstyle(result.output)

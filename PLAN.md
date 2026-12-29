@@ -18,12 +18,31 @@ single-node Slurm testing.
 [Automatic Slurm mediation](docs/guides/slurm.md#automatic-mediation) is opt-in.
 The callback and one-shot worker passed [simulated tests](history/slurm-mediation.md).
 Real-site acceptance remains open. [Iteration](docs/concepts/iteration.md)
-supports bounded local and Slurm searches. Other Gate 4 expansion and
-PostgreSQL remain deferred.
+supports bounded local and Slurm searches. General runtime suite and
+manifest-driven expansion under Gate 4 remain deferred, as does PostgreSQL.
 The [CLI presentation update](history/cli-presentation.md) uses Rich Click
 throughout the command tree.
 The documentation groups concepts and recipes by topic, with separate
 Python, YAML and CLI references. The README provides a single local demo.
+
+## Delivery priorities
+
+The implementation and this plan agree on the main feature boundaries.
+The order below separates release blockers from work that can proceed without
+cluster access. Detailed acceptance criteria follow.
+
+| Priority | Work | Dependency |
+| --- | --- | --- |
+| 1 | Recover lost Slurm acknowledgements safely | Simulated scheduler and wrapper tests |
+| 2 | Complete Gate 5 site acceptance, including signals and transfer jobs | Authorised target, account and partition |
+| 3 | Finish attempt binding for layered configuration | Freeze payloads before staging or submission |
+| 4 | Build the standalone archive utility and restore path | Existing verified archive formats |
+| 5 | Add shared task directories and further result stores | Ownership and publication contracts first |
+| 6 | Complete release compatibility checks and evaluate operational improvements | Installed wheel, Python matrix and site evidence |
+| 7 | Extend iterator strategies after the first release | Stable scalar and Slurm contracts |
+
+General Gate 4 expansion and PostgreSQL remain deferred. Site checks may run
+in parallel with implementation once authorisation is available.
 
 ## Ranked next work
 
@@ -77,82 +96,13 @@ job IDs. The token is already the Slurm job name. A controller can accept
    isolated and real-site results separate. Real submissions and cancellations
    require an authorised cluster, account and partition.
 
-### 2. Graceful timeout and signals
+### 2. Gate 5 timeout and signal verification
 
 - [ ] Verify external scheduler signals and receipt publication on an
   authorised partition. Measure startup delay and assess allocation deadlines
   when calculating the payload budget.
 
-### 3. Additional result stores and archiving
-
-#### Additional storage backends
-
-- [ ] Implement a shared HPC filesystem backend behind `ResultStore`.
-  Verify publication visibility, concurrent publishers, mount identity,
-  permissions and recovery on an authorised filesystem.
-- [ ] Implement remote storage with verified downloads, conditional publication
-  and retry after interrupted transfers. Keep credentials out of snapshots
-  and preserve the same result IDs and relative artifact paths.
-- [ ] Evaluate read-only references separately. Keep verified private copies
-  for checkpoints and visualisation files that will be updated.
-
-#### Archiving
-
-Step archive profiles support [include and exclude globs](history/archives.md#filter-verified-outputs).
-Step archives and result exports support [gzip TAR publication and metadata
-settings](history/archives.md#archive-format-and-metadata).
-
-#### Standalone archive utility
-
-- [ ] **Create and preview.** Add an archive CLI entry point for an existing
-  run's verified step attempt and preserve `archive-result` for stored results.
-  Share selection, compression and metadata settings with workflow profiles.
-  Add `--dry-run` to report selected and excluded paths, unmatched patterns,
-  destination, compression and requested metadata. Report empty selections
-  and conflicts. A dry run creates no archive or job and leaves the source
-  run and result store untouched.
-- [ ] **List, inspect and verify.** List archives for a run or result and show
-  provenance, relative paths, format and recorded digests. Support independent
-  verification of either archive format after the source run is gone. Provide
-  machine-readable output and distinct failure reporting for missing, corrupt
-  and unsupported archives.
-- [ ] **Submit an archive to Slurm.** Let the archive CLI select a named Slurm
-  scheduler profile from the workflow or layered configuration and submit the
-  archive as a standalone job. Reuse the scheduled archive worker and freeze
-  the source identity, digests, archive settings and effective scheduler
-  options before submission. Show the effective job options and destination
-  in `--dry-run` without calling Slurm. On submission, report the job ID and
-  provide a status path that distinguishes submission from verified archive
-  publication. Cover failure, cancellation and missing scheduler evidence
-  with simulated Slurm before an authorised cluster test.
-- [ ] **Restore.** Restore all or selected paths into an explicit destination
-  with a preview and clear collision handling. Verify checksums before making
-  restored data visible. Reject unsafe paths, links and special files. Keep
-  archived owner, group and permission restoration opt-in. Test interrupted
-  restores, conflicts, corruption and round trips from both formats.
-
-#### Archive integration and lifecycle
-
-- [ ] Register verified archives as additional result locations. Test reuse and
-  forks after relocation without modifying historical runs.
-- [ ] Agree ingestion metadata and directory layout with `common-qa`, then
-  implement and verify an export helper with an ingestion example.
-- [ ] Evaluate additional compression formats against archive size, publication
-  and restore cost, and availability on the target systems.
-- [ ] Define retention and cleanup policies with preview commands and explicit
-  destructive operations. Never remove the only verified copy.
-
-Verify Python/YAML equivalence, local Bash and simulated Slurm behaviour,
-checksum failures, missing files, symlinks and unchanged historical runs.
-Keep real-cluster verification separate.
-
-### 4. Shared task directories
-
-- [ ] Define stable occurrence references, ordering, ownership, staging and
-  cleanup. Reject concurrent writers and ambiguous references.
-- [ ] Test nested groups, conflicting paths, restart and fork behaviour.
-
-### 5. Layered specification configuration and interpolation
+### 3. Layered specification configuration and interpolation
 
 Add reusable configuration values to YAML specifications. A workflow file and
 files containing only settings must all use the existing ordered YAML layer
@@ -226,6 +176,75 @@ Deliver this in phases so each phase has a usable, verified contract:
   implemented. Run the Python 3.12–3.14 nox matrix and a wheel installation
   check for the final change.
 
+### 4. Additional result stores and archiving
+
+#### Additional storage backends
+
+- [ ] Implement a shared HPC filesystem backend behind `ResultStore`.
+  Verify publication visibility, concurrent publishers, mount identity,
+  permissions and recovery on an authorised filesystem.
+- [ ] Implement remote storage with verified downloads, conditional publication
+  and retry after interrupted transfers. Keep credentials out of snapshots
+  and preserve the same result IDs and relative artifact paths.
+- [ ] Evaluate read-only references separately. Keep verified private copies
+  for checkpoints and visualisation files that will be updated.
+
+#### Archiving
+
+Step archive profiles support [include and exclude globs](history/archives.md#filter-verified-outputs).
+Step archives and result exports support [gzip TAR publication and metadata
+settings](history/archives.md#archive-format-and-metadata).
+
+#### Standalone archive utility
+
+- [ ] **Create and preview.** Add an archive CLI entry point for an existing
+  run's verified step attempt and preserve `archive-result` for stored results.
+  Share selection, compression and metadata settings with workflow profiles.
+  Add `--dry-run` to report selected and excluded paths, unmatched patterns,
+  destination, compression and requested metadata. Report empty selections
+  and conflicts. A dry run creates no archive or job and leaves the source
+  run and result store untouched.
+- [ ] **List, inspect and verify.** List archives for a run or result and show
+  provenance, relative paths, format and recorded digests. Support independent
+  verification of either archive format after the source run is gone. Provide
+  machine-readable output and distinct failure reporting for missing, corrupt
+  and unsupported archives.
+- [ ] **Submit an archive to Slurm.** Let the archive CLI select a named Slurm
+  scheduler profile from the workflow or layered configuration and submit the
+  archive as a standalone job. Reuse the scheduled archive worker and freeze
+  the source identity, digests, archive settings and effective scheduler
+  options before submission. Show the effective job options and destination
+  in `--dry-run` without calling Slurm. On submission, report the job ID and
+  provide a status path that distinguishes submission from verified archive
+  publication. Cover failure, cancellation and missing scheduler evidence
+  with simulated Slurm before an authorised cluster test.
+- [ ] **Restore.** Restore all or selected paths into an explicit destination
+  with a preview and clear collision handling. Verify checksums before making
+  restored data visible. Reject unsafe paths, links and special files. Keep
+  archived owner, group and permission restoration opt-in. Test interrupted
+  restores, conflicts, corruption and round trips from both formats.
+
+#### Archive integration and lifecycle
+
+- [ ] Register verified archives as additional result locations. Test reuse and
+  forks after relocation without modifying historical runs.
+- [ ] Agree ingestion metadata and directory layout with `common-qa`, then
+  implement and verify an export helper with an ingestion example.
+- [ ] Evaluate additional compression formats against archive size, publication
+  and restore cost, and availability on the target systems.
+- [ ] Define retention and cleanup policies with preview commands and explicit
+  destructive operations. Never remove the only verified copy.
+
+Verify Python/YAML equivalence, local Bash and simulated Slurm behaviour,
+checksum failures, missing files, symlinks and unchanged historical runs.
+Keep real-cluster verification separate.
+
+### 5. Shared task directories
+
+- [ ] Define stable occurrence references, ordering, ownership, staging and
+  cleanup. Reject concurrent writers and ambiguous references.
+- [ ] Test nested groups, conflicting paths, restart and fork behaviour.
+
 ## Gate 5 acceptance
 
 - [ ] Verify scheduler-managed requeue before replacing the current
@@ -246,8 +265,26 @@ See the [Slurm test environment](integration/slurm/README.md) and
 [Slurm guide](docs/guides/slurm.md). Routine tests must not submit to a shared
 cluster.
 
+## Release verification and operational decisions
+
+- [ ] Run the full locked Python 3.12–3.14 matrix, lint, formatting, type
+  checks, strict documentation build and distribution build on the release
+  candidate. Ensure GNU `timeout` is available for the payload tests.
+- [ ] Verify installed-wheel resume of pre-change local and simulated Slurm
+  iterator runs and check SQLite integrity. Exercise packaged migrations in a
+  fresh environment.
+- [ ] Record the tested dependency and Slurm versions and distinguish
+  simulated, isolated and authorised site results in the release evidence.
+- [ ] Evaluate backup and restore of the submission-host SQLite database
+  together with its run metadata and shared receipts. Document a consistent
+  backup boundary and test recovery without launching duplicate work.
+
 ## Decisions and lower-priority work
 
+- [ ] Evaluate dependency checks for GNU `timeout` when payload timeouts or
+  callback mediation are enabled. Check the execution environment where
+  possible and report missing tools clearly. Keep site checks separate from
+  local preflight.
 - [ ] Evaluate bounded scheduler command retries, preemption, node failures
   and shared-storage outages using operator diagnostics.
 - [ ] Validate site-specific accounting plugins, GPU usage, permissions and
@@ -267,10 +304,13 @@ cluster.
 
 ### Automatic Slurm mediation
 
+Site validation belongs to Gate 5. Evaluate fallback mechanisms only if
+callback reliability and site policy warrant them.
+
 The [end-of-job callback](history/slurm-mediation.md) hands off to one
 temporary worker per run on the host that owns SQLite. The worker can poll
-Slurm while local workflow work is in progress. Compute nodes at the target
-site can run `sbatch`. The callback transport still needs site testing.
+Slurm while local workflow work is in progress. The callback transport and
+any compute-node access to `sbatch` still need site testing.
 
 - [ ] Under Gate 5 authorisation, check the site's non-interactive transport,
   hostname, session cleanup after logout, Slurm client environment and
@@ -299,12 +339,10 @@ schedulers, generated task dispatch, retries and reconciliation using the
 existing scheduler configuration. Simulated tests cover arrays and delayed
 accounting. Real-site acceptance remains under Gate 5.
 
-- [ ] Verify the installed wheel can resume pre-change local and simulated
-  Slurm iterator runs, and check SQLite integrity.
 - [ ] Verify iteration callbacks and shared paths on an authorised Gate 5
   target with a known account and partition.
 
-### 4. Extend strategies after the first release
+### Extend strategies after the first release
 
 - [ ] Add safeguarded Newton–Raphson with a declared derivative measurement,
   bounds and explicit fallback or failure for unusable derivatives or steps.
