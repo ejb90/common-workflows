@@ -123,7 +123,7 @@ run directory or enable [automatic mediation](#automatic-mediation) before
 launch. The host checks for scheduler success, a zero exit receipt and
 verified outputs before advancing. If accounting is delayed, wait and
 reconcile again. A missing submission acknowledgement requires
-[operator review](recovery.md#apply-a-recovery-decision).
+[operator review](recovery.md#recover-a-lost-slurm-acknowledgement).
 
 Only eligible parallel siblings within the current evaluation can share
 an array. A retry keeps the same candidate. The host creates the next
@@ -132,7 +132,7 @@ look for `solution.json` under the iterator's shared work directory.
 
 ## Prepare two directories
 
-Choose two fresh, non-overlapping directories. Neither may contain the other. The submission host needs `sbatch`, `squeue`, `sacct` and `scancel` on its path. Compute nodes need Bash, the programs used in the payload and access to the shared directory at the **same absolute path**.
+Choose two fresh, non-overlapping directories. Neither may contain the other. The submission host needs `sbatch`, `scontrol`, `squeue`, `sacct` and `scancel` on its path. Compute nodes need Bash, the programs used in the payload and access to the shared directory at the **same absolute path**.
 
 | Location | Contents |
 | --- | --- |
@@ -317,4 +317,7 @@ uv run common-workflows viz local-run --timeline
 
 Cancellation closes admission and requests `scancel` for known active jobs. Continue reconciling until the run reaches a terminal state. A cancellation request can precede confirmation by the scheduler.
 
-If a submission acknowledgement is lost, use the batch token to look up the job name in Slurm. Compare the [CLI report](../cli.md), scheduler records and shared attempt files. Unknown submissions are never resubmitted automatically. Confirm that work has stopped before following the [recovery procedure](recovery.md#apply-a-recovery-decision) to record failure.
+If `sbatch` accepted a batch but the host lost the reply, the attempts can
+remain in `submitting` without job IDs. Use the batch token from
+`diagnose local-run` to [preview and adopt the existing allocation](recovery.md#recover-a-lost-slurm-acknowledgement).
+Unknown submissions are never resubmitted automatically.

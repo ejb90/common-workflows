@@ -2,7 +2,9 @@
 
 import json
 import os
+import pwd
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -135,7 +137,9 @@ def test_cancellation_stays_pending_until_confirmed(site):
     run = conduct(cases(), directory=site / "db", shared_directory=site / "shared")
     assert cancel(run.directory).status == "cancelling"
     token = inspect_run(run.directory)["steps"]["cases/case0"]["batch_token"]
-    assert (site / "cancelled").read_text().splitlines() == [f"--ctld --name={token} 91"]
+    assert (site / "cancelled").read_text().splitlines() == [
+        f"--clusters=test --ctld --name={token} 91"
+    ]
     (site / "history").write_text("91_0|CANCELLED by 123\n")
     expected = "cases/case0: Slurm 91_0 CANCELLED → cancelled"
     assert expected in reconcile(run.directory)
@@ -279,8 +283,8 @@ def test_cancel_during_submission_tracks_late_receipt(site, monkeypatch):
     directory = site / "db"
     original = slurm.submit
 
-    def race(*args):
-        job = original(*args)
+    def race(*args, **kwargs):
+        job = original(*args, **kwargs)
         assert cancel(directory).status == "cancelling"
         return job
 
@@ -302,3 +306,184 @@ def test_success_requires_output_verification(site):
     report = inspect_run(run.directory)
     assert report["status"] == "failed"
     assert report["steps"]["cases/case0"]["exit_code"] == 0
+
+
+def lost_batch(site, monkeypatch, size=1, *, crash=False):
+    directory = site / "db"
+    with monkeypatch.context() as patch:
+        if crash:
+            original = slurm.submit
+
+            def interrupt(*args, **kwargs):
+                assert original(*args, **kwargs) == "91"
+                raise RuntimeError("crash before commit")
+
+            patch.setattr(slurm, "submit", interrupt)
+        else:
+            patch.setenv("FAULT", "lost")
+        with pytest.raises(RuntimeError, match="crash before commit" if crash else "Unconfirmed"):
+            conduct(cases(size), directory=directory, shared_directory=site / "shared")
+    token = inspect_run(directory)["steps"]["cases/case0"]["batch_token"]
+    assert f"--job-name={token}" in (site / "91.args").read_text()
+    assert "--clusters=test" in (site / "91.args").read_text()
+    return directory, token
+
+
+def candidate(token, job="91", *, live=False, user=None, submitted=None):
+    user = user or pwd.getpwuid(os.getuid()).pw_name
+    submitted = submitted or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    return f"{job}|{token}|{user}|{submitted}" + ("\n" if live else "|test\n")
+
+
+def test_adopt_crashed_singleton_cli(site, monkeypatch):
+    directory, token = lost_batch(site, monkeypatch, crash=True)
+    runner = CliRunner()
+    args = ["reconcile", str(directory), "--adopt-batch", token]
+    history = site / "history"
+    history.write_text(candidate(token))
+    shared = site / "shared"
+
+    def snapshot():
+        return {
+            path: (path.stat().st_mtime_ns, path.read_bytes())
+            for path in [directory / "run.sqlite", *shared.rglob("*")]
+            if path.is_file()
+        }
+
+    before = snapshot()
+    preview = runner.invoke(main, args)
+    assert preview.exit_code == 0, preview.output
+    for field in ("91", "test", pwd.getpwuid(os.getuid()).pw_name):
+        assert field in preview.output
+    assert snapshot() == before
+    for invalid in (["--apply"], ["--job-id", "91", "--apply", "--fail-attempt", "bad"]):
+        assert runner.invoke(main, [*args, *invalid]).exit_code != 0
+    apply = [*args, "--job-id", "91", "--apply"]
+    history.write_text(candidate(token, "92"))
+    assert runner.invoke(main, apply).exit_code != 0
+    assert inspect_run(directory)["steps"]["cases/case0"]["job_id"] is None
+    history.write_text(candidate(token))
+    result = runner.invoke(main, apply)
+    assert result.exit_code == 0, result.output
+    after = inspect_run(directory)
+    assert after["steps"]["cases/case0"]["job_id"] == "91"
+    assert after["steps"]["cases/case0"]["state"] == "submitted"
+    assert any(e["state"] == "adopted" for e in after["events"])
+    assert runner.invoke(main, apply).exit_code == 0
+    assert inspect_run(directory) == after
+    history.write_text("91|COMPLETED\n")
+    assert "unresolved" in reconcile(directory, apply=True)[0]
+    launch(site, 91)
+    (shared / "work/cases/case0/answer").write_text("")
+    reconcile(directory, apply=True)
+    assert inspect_run(directory)["status"] == "failed"
+    assert not (site / "92.args").exists()
+
+
+def test_adopt_split_array_only_when_complete(site, monkeypatch):
+    directory, token = lost_batch(site, monkeypatch, 2)
+    before = inspect_run(directory)["steps"]
+    index = site / "shared/batches" / token / "index.json"
+    frozen = index.read_bytes()
+    launch(site, 91, 1)
+    (site / "queue").write_text(candidate(token, "91_0", live=True))
+    history = site / "history"
+    history.write_text(candidate(token, "91_1.batch"))
+    assert "unresolved" in " ".join(reconcile(directory, adopt_batch=token)).lower()
+    history.write_text(candidate(token, "91_1.batch") + candidate(token, "91_1"))
+    reconcile(directory, adopt_batch=token, job_id="91", apply=True)
+    rows = inspect_run(directory)["steps"]
+    for i in range(2):
+        address = f"cases/case{i}"
+        assert rows[address]["attempt"] == before[address]["attempt"]
+        assert rows[address]["job_id"] == f"91_{i}"
+        assert rows[address]["state"] == "submitted"
+    assert index.read_bytes() == frozen
+    launch(site, 91, 0)
+    (site / "queue").write_text("")
+    history.write_text("91_1|COMPLETED\n91_0|COMPLETED\n")
+    reconcile(directory, apply=True)
+    assert inspect_run(directory)["status"] == "succeeded"
+    assert all("--clusters=test" in line for line in (site / "queries").read_text().splitlines())
+    assert not (site / "92.args").exists()
+
+
+@pytest.mark.parametrize(
+    "fault", ["none", "ambiguous", "user", "cluster", "time", "name", "array", "offline", "map"]
+)
+def test_refuse_unproven_allocation(site, monkeypatch, fault):
+    directory, token = lost_batch(site, monkeypatch)
+    record = candidate(token)
+    if fault == "offline":
+        (site / "bin/squeue").write_text("#!/bin/bash\nexit 1\n")
+    if fault == "map":
+        index = site / "shared/batches" / token / "index.json"
+        mapping = json.loads(index.read_text())
+        mapping[0]["attempt"] = "other"
+        index.chmod(0o600)
+        index.write_text(json.dumps(mapping))
+    (site / "history").write_text(
+        {
+            "none": "",
+            "ambiguous": record + candidate(token, "92"),
+            "user": candidate(token, user="somebody_else"),
+            "cluster": record.replace("|test\n", "|other\n"),
+            "time": candidate(token, submitted="2000-01-01T00:00:00"),
+            "name": candidate(token + "-copy"),
+            "array": candidate(token, "91_0"),
+        }.get(fault, record)
+    )
+    before = inspect_run(directory)
+    with pytest.raises((ValueError, slurm.SchedulerError)):
+        reconcile(directory, adopt_batch=token, job_id="91", apply=True)
+    assert inspect_run(directory) == before
+    assert not (site / "92.args").exists()
+
+
+@pytest.mark.parametrize("during", [False, True])
+def test_adopt_cancelled_batch(site, monkeypatch, during):
+    directory, token = lost_batch(site, monkeypatch)
+    (site / "history").write_text(candidate(token))
+    if during:
+        original = slurm.find_allocation
+
+        def race(*args, **kwargs):
+            job = original(*args, **kwargs)
+            assert cancel(directory).status == "cancelling"
+            return job
+
+        monkeypatch.setattr(slurm, "find_allocation", race)
+    else:
+        assert cancel(directory).status == "cancelling"
+    reconcile(directory, adopt_batch=token, job_id="91", apply=True)
+    assert (site / "cancelled").read_text().splitlines() == [
+        f"--clusters=test --ctld --name={token} 91"
+    ]
+    (site / "history").write_text("91|CANCELLED\n")
+    reconcile(directory, apply=True)
+    assert inspect_run(directory)["status"] == "cancelled"
+
+
+def test_adopt_requires_original_submission_identity(site, monkeypatch):
+    directory, token = lost_batch(site, monkeypatch)
+    with Store(directory).write() as c:
+        c.exec_driver_sql(
+            "DELETE FROM event_evidence WHERE seq IN (SELECT seq FROM events "
+            "WHERE state='submission_identity')"
+        )
+    before = inspect_run(directory)
+    (site / "history").write_text(candidate(token))
+    with pytest.raises(ValueError, match="identity"):
+        reconcile(directory, adopt_batch=token, job_id="91", apply=True)
+    assert inspect_run(directory) == before
+
+
+def test_adopt_refuses_partially_failed_batch(site, monkeypatch):
+    directory, token = lost_batch(site, monkeypatch, 2)
+    attempt = inspect_run(directory)["steps"]["cases/case1"]["attempt"]
+    reconcile(directory, apply=True, fail_attempt=attempt)
+    before = inspect_run(directory)
+    (site / "history").write_text(candidate(token, "91_0") + candidate(token, "91_1"))
+    with pytest.raises(ValueError):
+        reconcile(directory, adopt_batch=token, job_id="91", apply=True)
+    assert inspect_run(directory) == before

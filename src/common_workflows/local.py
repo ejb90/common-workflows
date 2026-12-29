@@ -15,7 +15,7 @@ from typing import Any
 
 from sqlalchemy import Connection
 
-from . import archiving, batch, controller, journal, retries, slurm
+from . import adoption, archiving, batch, controller, journal, retries, slurm
 from .engine import PENDING, TERMINAL
 from .files import _directory, _within, verify
 from .models import BashScheduler, Iterator, IteratorInput, Task
@@ -440,11 +440,23 @@ def drain(db: Store, jobs: int) -> None:
 
 
 def reconcile(
-    directory: Path, *, apply: bool = False, jobs: int = 4, fail_attempt: str | None = None
+    directory: Path,
+    *,
+    apply: bool = False,
+    jobs: int = 4,
+    fail_attempt: str | None = None,
+    adopt_batch: str | None = None,
+    job_id: str | None = None,
 ) -> list[str]:
     db = Store(directory)
     log.info("Reconciliation %s", "apply" if apply else "preview")
     db.check_mount()
+    if adopt_batch is not None:
+        if fail_attempt is not None:
+            raise ValueError("--fail-attempt and --adopt-batch are mutually exclusive")
+        return adoption.adopt(db, adopt_batch, job_id, apply)
+    if job_id is not None:
+        raise ValueError("--job-id requires --adopt-batch")
     if apply and db.shared:
         slurm.preflight()
     with db.read() as c:

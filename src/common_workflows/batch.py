@@ -8,7 +8,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from uuid import uuid4
 
-from . import arrays, slurm
+from . import adoption, arrays, slurm
 from .archive_worker import ArchiveRequest
 from .engine import Steps
 from .files import _directory
@@ -185,13 +185,16 @@ def _submit_claim(db: Store, batch: list[Row]) -> bool:
     assert isinstance(profile, SlurmScheduler)
     try:
         script = _prepare(db, batch)
-    except (ValueError, OSError) as exc:
+        cluster, user = slurm.submission_identity()
+    except (ValueError, OSError, slurm.SchedulerError) as exc:
         _reject(db, batch, str(exc))
         return True
-    with db.read() as c:
+    with db.write() as c:
         allowed = status(c) == "running" and all(
             _submitting(step_row(c, r["address"]), r) for r in batch
         )
+        if allowed:
+            adoption.save_identity(c, batch, cluster, user)
     if not allowed:
         _reject(db, batch, "Submission withdrawn")
         return True
@@ -199,7 +202,7 @@ def _submit_claim(db: Store, batch: list[Row]) -> bool:
         logging.getLogger(__name__).info(
             "Submitting %s (%d tasks)", first["batch_token"], len(batch)
         )
-        job = slurm.submit(profile, script, first["batch_token"], len(batch))
+        job = slurm.submit(profile, script, first["batch_token"], len(batch), cluster=cluster)
     except slurm.RejectedError as exc:
         _reject(db, batch, str(exc))
         return True
@@ -252,7 +255,7 @@ def cancel_jobs(db: Store) -> None:
     errors = []
     for (job, token), members in allocations.items():
         try:
-            slurm.cancel(job, token=token)
+            slurm.cancel(job, token=token, cluster=members[0].get("cluster"))
         except slurm.SchedulerError as exc:
             errors.append(str(exc))
             continue
@@ -282,11 +285,19 @@ def inspect_batch(
     """Require positive terminal evidence. Never infer success from an empty queue."""
     assert db.shared
     tasks = [r for r in current.values() if r["backend"] == "slurm" and r["state"] in IN_FLIGHT]
-    ids = [r["job_id"] for r in tasks if r["job_id"]]
-    evidence: dict[str, dict[str, str]] = {}
+    groups: dict[str | None, list[str]] = {}
+    for r in tasks:
+        if r["job_id"]:
+            groups.setdefault(r.get("cluster"), []).append(r["job_id"])
+    evidence: dict[str | None, dict[str, dict[str, str]]] = {}
     at = now()
     try:
-        observations = slurm.inspect_jobs(ids, evidence=evidence) if ids else {}
+        observations = {}
+        for cluster, ids in groups.items():
+            evidence[cluster] = {}
+            observations[cluster] = slurm.inspect_jobs(
+                ids, evidence=evidence[cluster], cluster=cluster
+            )
     except slurm.SchedulerError:
         if apply and db.diagnostics:
             with db.write() as c:
@@ -302,11 +313,12 @@ def inspect_batch(
     for r in tasks:
         a, attempt = r["address"], r["attempt"]
         job = r["job_id"]
-        observed = observations.get(job)
+        cluster = r.get("cluster")
+        observed = observations.get(cluster, {}).get(job)
         code, receipt = read_receipt(db.shared, attempt)
         timed_out = payload_timed_out(db.shared, attempt, code)
         facts: Row = {
-            **evidence.get(job, {}),
+            **evidence.get(cluster, {}).get(job, {}),
             "availability": "available" if observed else "delayed" if job else "unconfirmed",
             "receipt": receipt,
             "receipt_code": code,

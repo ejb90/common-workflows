@@ -579,10 +579,26 @@ def viz(
 @run_arg
 @click.option("--apply", is_flag=True, help="Apply confirmed recovery actions and advance the run.")
 @click.option("--fail-attempt", help="Mark a confirmed stopped attempt failed.")
+@click.option("--adopt-batch", help="Preview a lost Slurm acknowledgement by batch token.")
+@click.option("--job-id", help="Confirm an allocation with --adopt-batch and --apply.")
 @jobs_option
-def reconcile(directory: Path, apply: bool, jobs: int, fail_attempt: str | None) -> None:
+def reconcile(
+    directory: Path,
+    apply: bool,
+    jobs: int,
+    fail_attempt: str | None,
+    adopt_batch: str | None,
+    job_id: str | None,
+) -> None:
     """Preview recovery. Use --apply to replay receipts and drain pending work."""
-    for line in local.reconcile(directory, apply=apply, jobs=jobs, fail_attempt=fail_attempt):
+    for line in local.reconcile(
+        directory,
+        apply=apply,
+        jobs=jobs,
+        fail_attempt=fail_attempt,
+        adopt_batch=adopt_batch,
+        job_id=job_id,
+    ):
         _human(line)
     info = diagnose(directory)
     if apply and (info.status != "succeeded" or info.counts.get("failed")):

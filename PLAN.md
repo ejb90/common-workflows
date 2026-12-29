@@ -17,7 +17,9 @@ callbacks and competing launchers. Gate 5 has passed simulated and isolated
 single-node Slurm testing.
 [Automatic Slurm mediation](docs/guides/slurm.md#automatic-mediation) is opt-in.
 The callback and one-shot worker passed [simulated tests](history/slurm-mediation.md).
-Real-site acceptance remains open. [Iteration](docs/concepts/iteration.md)
+Explicit [lost acknowledgement recovery](history/slurm-adoption.md) uses the
+original batch claims and scheduler evidence. Real-site acceptance remains
+open. [Iteration](docs/concepts/iteration.md)
 supports bounded local and Slurm searches. General runtime suite and
 manifest-driven expansion under Gate 4 remain deferred, as does PostgreSQL.
 The [CLI presentation update](history/cli-presentation.md) uses Rich Click
@@ -33,76 +35,25 @@ cluster access. Detailed acceptance criteria follow.
 
 | Priority | Work | Dependency |
 | --- | --- | --- |
-| 1 | Recover lost Slurm acknowledgements safely | Simulated scheduler and wrapper tests |
-| 2 | Complete Gate 5 site acceptance, including signals and transfer jobs | Authorised target, account and partition |
-| 3 | Finish attempt binding for layered configuration | Freeze payloads before staging or submission |
-| 4 | Build the standalone archive utility and restore path | Existing verified archive formats |
-| 5 | Add shared task directories and further result stores | Ownership and publication contracts first |
-| 6 | Complete release compatibility checks and evaluate operational improvements | Installed wheel, Python matrix and site evidence |
-| 7 | Extend iterator strategies after the first release | Stable scalar and Slurm contracts |
+| 1 | Complete Gate 5 site acceptance, including signals and transfer jobs | Authorised target, account and partition |
+| 2 | Finish attempt binding for layered configuration | Freeze payloads before staging or submission |
+| 3 | Build the standalone archive utility and restore path | Existing verified archive formats |
+| 4 | Add shared task directories and further result stores | Ownership and publication contracts first |
+| 5 | Complete release compatibility checks and evaluate operational improvements | Installed wheel, Python matrix and site evidence |
+| 6 | Extend iterator strategies after the first release | Stable scalar and Slurm contracts |
 
 General Gate 4 expansion and PostgreSQL remain deferred. Site checks may run
 in parallel with implementation once authorisation is available.
 
 ## Ranked next work
 
-### 1. Recover lost Slurm submission acknowledgements
-
-Recover batches whose steps are still `submitting` with a batch token and no
-job IDs. The token is already the Slurm job name. A controller can accept
-`sbatch` before the submission host records the reply.
-
-1. **Record submission identity.** Before invoking `sbatch`, persist the
-   intended cluster, submitting user, and earliest submission time alongside
-   the existing batch token and member claims. Use the frozen `index.json`
-   and compare its addresses, attempt IDs and indices with SQLite. Make any
-   schema change additive. Older runs can be inspected, with adoption allowed
-   only when the original identity can be established from saved evidence.
-2. **Preview candidate allocations.** Add a read-only
-   `reconcile DIRECTORY --adopt-batch TOKEN` preview. Search the intended
-   cluster's live queue and accounting for the exact token in a bounded
-   submission time window. Combine records for the same allocation across
-   sources, distinguishing allocation and array element records from Slurm job
-   steps. Report the candidate ID, cluster, user, observed indices and any
-   missing or conflicting evidence. A single job must match a singleton
-   claim. An array must account for every frozen index, including elements
-   that have finished or are still pending. Zero matches, competing
-   allocations, incomplete history and unavailable queries stay unresolved.
-3. **Adopt an explicit candidate.** Require
-   `reconcile DIRECTORY --adopt-batch TOKEN --job-id ID --apply`. Recheck the
-   candidate under the existing batch claim lock so an active submission
-   retains ownership. Keep scheduler calls and manifest reads outside the
-   SQLite write transaction. Recheck the entire batch in one transaction and
-   attach the allocation ID or its element IDs to the unchanged attempts
-   atomically. Record the adoption and its evidence. A repeated apply for the
-   same allocation is a no-op. A stale selection, different ID or conflicting
-   recovery decision leaves the saved state intact. Treat adoption and
-   `--fail-attempt` as separate operator decisions.
-4. **Reconcile the adopted allocation.** Use the saved cluster identity for
-   later queries and cancellation. If cancellation is already requested or
-   races with adoption, commit the job IDs and route termination through the
-   existing cancellation path. Keep adoption separate from launching more
-   work. Ordinary reconciliation settles the attempts from terminal scheduler
-   evidence, receipts and output verification. Missing acknowledgement,
-   accounting or receipt evidence never triggers resubmission.
-5. **Verify and document.** Use simulated Slurm and actual wrapper scripts.
-   Cover loss of acknowledgement and a crash before saving it, singleton and
-   array adoption, split live and historical records, delayed evidence,
-   mismatched identity or index maps, stale previews, repeated apply,
-   concurrent submission and recovery, and cancellation during adoption.
-   Assert preview leaves SQLite and shared files untouched, adoption preserves
-   the frozen mapping, and the original batch is submitted only once. Update
-   CLI and recovery guides with preview, apply and unresolved examples. Keep
-   isolated and real-site results separate. Real submissions and cancellations
-   require an authorised cluster, account and partition.
-
-### 2. Gate 5 timeout and signal verification
+### 1. Gate 5 timeout and signal verification
 
 - [ ] Verify external scheduler signals and receipt publication on an
   authorised partition. Measure startup delay and assess allocation deadlines
   when calculating the payload budget.
 
-### 3. Layered specification configuration and interpolation
+### 2. Layered specification configuration and interpolation
 
 Add reusable configuration values to YAML specifications. A workflow file and
 files containing only settings must all use the existing ordered YAML layer
@@ -176,7 +127,7 @@ Deliver this in phases so each phase has a usable, verified contract:
   implemented. Run the Python 3.12–3.14 nox matrix and a wheel installation
   check for the final change.
 
-### 4. Additional result stores and archiving
+### 3. Additional result stores and archiving
 
 #### Additional storage backends
 
@@ -239,7 +190,7 @@ Verify Python/YAML equivalence, local Bash and simulated Slurm behaviour,
 checksum failures, missing files, symlinks and unchanged historical runs.
 Keep real-cluster verification separate.
 
-### 5. Shared task directories
+### 4. Shared task directories
 
 - [ ] Define stable occurrence references, ordering, ownership, staging and
   cleanup. Reject concurrent writers and ambiguous references.
@@ -253,7 +204,8 @@ Keep real-cluster verification separate.
 - [ ] Confirm the manual GitHub Actions workflow on Ubuntu x86-64.
 - [ ] On an authorised test partition, verify mounts, permissions, environment,
   resource limits, accounting and element mapping. Exercise cancellation,
-  timeout, lost receipts and delayed accounting with bounded jobs.
+  timeout, lost receipts and delayed accounting with bounded jobs. Verify
+  cluster routing and adoption of a known allocation against site records.
   Run an archive on a transfer partition alongside a compute task. Confirm
   the worker environment, shared paths, permissions and transfer wallclock.
 - [ ] Measure submission and reconciliation costs at representative scale

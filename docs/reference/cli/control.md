@@ -92,6 +92,17 @@ common-workflows reconcile runs/demo
 common-workflows reconcile runs/demo --apply --jobs 2
 ```
 
+For a [lost Slurm acknowledgement](../../guides/recovery.md#recover-a-lost-slurm-acknowledgement),
+set `TOKEN` to the saved batch token. Preview first, then supply the verified
+allocation ID with `--job-id` and `--apply`. For an array use the parent ID.
+Adoption attaches IDs only. Run ordinary reconciliation separately to advance
+the workflow.
+
+```sh
+common-workflows reconcile local-run --adopt-batch "$TOKEN"
+common-workflows reconcile local-run --adopt-batch "$TOKEN" --job-id 8123 --apply
+```
+
 An unresolved attempt may still be running. Only after confirming it has
 stopped, use `--apply --fail-attempt ATTEMPT` to record a failure for an
 unresolved attempt. This may release more work under a continue policy.

@@ -103,4 +103,11 @@ Use `resume` for a paused run, `cancel` to request termination and `reconcile` t
 
 ::: common_workflows.cancel
 
+For a [lost Slurm acknowledgement](../guides/recovery.md#recover-a-lost-slurm-acknowledgement),
+preview with `reconcile(directory, adopt_batch=token)`. After reviewing a
+unique match, call
+`reconcile(directory, adopt_batch=token, job_id="8123", apply=True)`
+with the actual allocation ID. Use `reconcile(directory, apply=True)`
+separately to settle attempts and advance the run.
+
 ::: common_workflows.reconcile

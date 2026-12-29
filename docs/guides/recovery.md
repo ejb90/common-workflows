@@ -276,6 +276,58 @@ Use the full attempt ID from the report to locate `attempts/<id>/stdout`, `stder
 | `repeat verification` | The launcher checks the outputs again. |
 | `unresolved` | The attempt stays unresolved unless you explicitly confirm failure or new evidence arrives. |
 
+### Recover a lost Slurm acknowledgement
+
+If a step is stuck in `submitting` with no job ID, the controller may already
+have accepted it. On the submission host, find the full `cw-…` batch token
+in the diagnostic report. Set `TOKEN` to that value and preview the match
+against the **local run directory**. The preview leaves SQLite and shared
+files unchanged.
+
+```sh
+common-workflows diagnose local-run
+common-workflows reconcile local-run --adopt-batch "$TOKEN"
+```
+
+Before submission the host records the cluster from `scontrol show config`,
+the submitting user and the time. Recovery compares the shared batch's
+`index.json` with the saved addresses, attempt IDs and array indices. It
+checks both `squeue` and `sacct` for the exact job name on that cluster
+and the same user. The reported submission time must fall within 90 seconds
+of the recorded start, measured from the start of that UTC second. This
+limit applies to submission, so you can still recover a job hours later if
+the scheduler retains the records. A singleton needs one matching job.
+An array needs every original index under one allocation.
+
+For example, if index 0 has finished and index 1 is pending, accounting
+may show `8123_0` while the live queue shows `8123_1`. If those are the
+two expected indices and the preview identifies a unique match, use the
+**allocation ID** `8123` for the whole batch.
+
+```sh
+common-workflows reconcile local-run --adopt-batch "$TOKEN" --job-id 8123 --apply
+```
+
+Apply checks the evidence again under the batch lock and saves all IDs
+together. An active submitter retains ownership. A stale selection cannot
+overwrite another recovery decision. Repeating the same adoption is safe.
+If cancellation was requested, the host can now issue `scancel` for the
+allocation. Adoption itself launches no successors.
+
+If only `8123_1` is visible, leave the batch unresolved and preview again
+after accounting catches up. The same caution applies to an unavailable
+query, competing allocations or a changed index map. Older runs without
+saved submission identity cannot be adopted. Never infer that work stopped
+from a missing match. Keep `--fail-attempt` separate from adoption.
+
+After adoption, use ordinary reconciliation to check terminal scheduler
+evidence, a zero exit receipt and verified outputs before releasing work.
+
+```sh
+common-workflows reconcile local-run
+common-workflows reconcile local-run --apply
+```
+
 ### Apply a recovery decision
 
 If another worker still holds the lock for verification, checkpoint

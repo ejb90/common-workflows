@@ -29,8 +29,9 @@ case "${FAULT-}" in
 esac
 echo "$id;test"
 """,
-        "squeue": 'cat "$SITE/queue"',
-        "sacct": 'cat "$SITE/history"',
+        "scontrol": 'echo "ClusterName = test"',
+        "squeue": 'echo "$*" >> "$SITE/queries"; cat "$SITE/queue"',
+        "sacct": 'echo "$*" >> "$SITE/queries"; cat "$SITE/history"',
         "scancel": 'echo "$*" >> "$SITE/cancelled"',
     }.items():
         path = bin_dir / cmd

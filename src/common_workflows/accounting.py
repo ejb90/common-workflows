@@ -96,9 +96,15 @@ def _decode(line: str, fields: str) -> Row:
     return result
 
 
-def _history(jobs: dict[str, Row]) -> dict[str, Row]:
+def _history(jobs: dict[str, Row], cluster: str | None) -> dict[str, Row]:
     """Match the allocation before using any .batch, .extern or srun rows."""
-    args = ("--noheader", "--parsable2", "--array", "--jobs=" + ",".join(jobs))
+    args = (
+        *slurm._route(cluster),
+        "--noheader",
+        "--parsable2",
+        "--array",
+        "--jobs=" + ",".join(jobs),
+    )
     fields = FIELDS
     try:
         text = slurm._run("sacct", *args, "--format=" + fields)
@@ -160,12 +166,13 @@ def _number(value: Any) -> int | None:
 
 def _controller(row: Row) -> Row:
     job = row["job_id"]
+    route = slurm._route(row.get("cluster"))
     matches: list[Row]
     try:
-        response = json.loads(slurm._run("scontrol", "--json", "show", "job", job))
+        response = json.loads(slurm._run("scontrol", *route, "--json", "show", "job", job))
     except (slurm.SchedulerError, json.JSONDecodeError):
         # Read only simple, space-free fields on older clients.
-        lines = slurm._run("scontrol", "-o", "show", "job", job)
+        lines = slurm._run("scontrol", *route, "-o", "show", "job", job)
         matches = []
         for line in lines.splitlines():
             fields = dict(token.split("=", 1) for token in line.split() if "=" in token)
@@ -223,16 +230,26 @@ def _controller(row: Row) -> Row:
     return {"availability": "available", **matches[0]}
 
 
-def _samples(raw_id: str) -> Row:
+def _samples(raw_id: str, cluster: str | None) -> Row:
     slurm._validate_id(raw_id)
-    text = slurm._run(
-        "sstat",
+    args = (
         "--allsteps",
         "--noheader",
         "--parsable2",
         "--jobs=" + raw_id,
         "--format=JobID,AveCPU,MaxRSS",
     )
+    try:
+        text = slurm._run("sstat", *slurm._route(cluster), *args)
+    except slurm.SchedulerError as exc:
+        # Clients without --clusters can sample only the verified local controller.
+        if (
+            not cluster
+            or "option" not in str(exc).lower()
+            or slurm.submission_identity()[0] != cluster
+        ):
+            raise
+        text = slurm._run("sstat", *args)
     samples = []
     for line in text.splitlines():
         step, cpu, rss = line.split("|")
@@ -253,13 +270,19 @@ def refresh(db: Store, address: str | None) -> None:
     with db.read() as c:
         current = rows(c)
 
-    jobs = {
-        r["job_id"]: r
-        for a, r in current.items()
-        if (address is None or a == address) and r.get("job_id")
-    }
-    if not jobs:
+    clusters: dict[str | None, dict[str, Row]] = {}
+    for key, row in current.items():
+        if (address is None or key == address) and row.get("job_id"):
+            clusters.setdefault(row.get("cluster"), {})[row["job_id"]] = row
+    if not clusters:
         raise ValueError("No acknowledged Slurm jobs in this selection")
+    for cluster, jobs in clusters.items():
+        _refresh_cluster(db, cluster, jobs, address)
+
+
+def _refresh_cluster(
+    db: Store, cluster: str | None, jobs: dict[str, Row], address: str | None
+) -> None:
     for job in jobs:
         slurm._validate_id(job)
     for group in batched(jobs, 500):
@@ -267,7 +290,7 @@ def refresh(db: Store, address: str | None) -> None:
         at = now()
         log.info("Refreshing accounting for %d Slurm jobs", len(group))
         try:
-            data = _history(selected)
+            data = _history(selected, cluster)
         except ERRORS as exc:
             data = {key: {"availability": _availability(exc)} for key in group}
         extra: dict[str, Row] = {}
@@ -278,7 +301,7 @@ def refresh(db: Store, address: str | None) -> None:
                 extra["scontrol"] = control
                 if row["state"] in {"running", "submitted"} and control.get("raw_id"):
                     try:
-                        extra["sstat"] = _samples(control["raw_id"])
+                        extra["sstat"] = _samples(control["raw_id"], cluster)
                     except ERRORS as exc:
                         extra["sstat"] = {"availability": _availability(exc)}
             except ERRORS as exc:

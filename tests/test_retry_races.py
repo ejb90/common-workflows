@@ -217,8 +217,8 @@ def test_operator_cannot_fail_live_slurm_submission(site, monkeypatch, size):
     submitted, release = Event(), Event()
     original = slurm.submit
 
-    def hold_acknowledgement(*args):
-        job = original(*args)
+    def hold_acknowledgement(*args, **kwargs):
+        job = original(*args, **kwargs)
         submitted.set()
         assert release.wait(15)
         return job
@@ -239,6 +239,8 @@ def test_operator_cannot_fail_live_slurm_submission(site, monkeypatch, size):
             target = f"samples/case{size - 1}"
             claim = cw.inspect_run(directory)["steps"][target]
             assert claim["state"] == "submitting"
+            with pytest.raises(ValueError, match="Submission active"):
+                cw.reconcile(directory, apply=True, adopt_batch=claim["batch_token"], job_id="91")
             cw.reconcile(directory, apply=True, fail_attempt=claim["attempt"])
             assert cw.inspect_run(directory)["steps"][target] == claim
         finally:
