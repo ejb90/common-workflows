@@ -52,6 +52,9 @@ def legacy(request, tmp_path):
 
 
 def test_legacy_read_resume_reconcile(legacy):
+    report = cw.inspect_run(legacy)
+    assert "iterations" not in report
+    assert json.loads(CliRunner().invoke(main, ["viz", str(legacy), "--json"]).stdout) == report
     assert cw.diagnose(legacy).status == "paused"
     assert cw.resume(legacy).status == "succeeded"
     assert cw.reconcile(legacy, apply=True) == []

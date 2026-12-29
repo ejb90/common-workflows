@@ -132,7 +132,7 @@ def _prepare(db: Store, batch: list[Row]) -> Path:
     assert db.shared
     entries = []
     for row in batch:
-        step = row.get("_task", db.steps[row["address"]])
+        step = row["_task"]
         assert isinstance(step, Task) and step.path
         entries.append(
             (row["address"], row["attempt"], db.workspace / step.path, payload(db, step))

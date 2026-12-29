@@ -32,7 +32,7 @@ Use explicit keys when names repeat. Keep keys stable for producer references
 and restart boundaries. `resolve(workflow)` validates the tree and returns
 occurrences with paths relative to the run's `work/` directory.
 The tree supports up to 10,000 occurrences and 32 levels, including the root.
-A local [iterator](iteration.md) reserves space for its evaluation budget and
+An [iterator](iteration.md) reserves space for its evaluation budget and
 adds one body at a time as measurements become available.
 
 See [nested workflows](../examples/cookbook/nested.md) and

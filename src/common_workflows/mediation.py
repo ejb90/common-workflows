@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
@@ -101,12 +102,16 @@ def notify(message: str) -> str:
     return "queued"
 
 
-def advance(db: Store, jobs: int) -> None:
-    """Reconcile scheduler evidence and run newly eligible work once."""
+def _inspect(db: Store) -> None:
     db.check_mount()
     with db.read() as c:
         current = rows(c)
     batch.inspect_batch(db, current, apply=True, fail_attempt=None)
+
+
+def advance(db: Store, jobs: int) -> None:
+    """Reconcile scheduler evidence and run newly eligible work once."""
+    _inspect(db)
     local.drain(db, jobs)
 
 
@@ -117,40 +122,68 @@ def _serve(db: Store, run_id: str, lease: int) -> None:
     inbox = _within(db.directory, Path(".recovery/notices"))
     deadlines: dict[str, float] = {}
     delay = 0.25
-    while True:
-        with db.claim_lock("mediation-inbox", wait=True):
-            with db.read() as c:
-                active = {
-                    attempt
-                    for attempt, state in c.exec_driver_sql(
-                        "SELECT attempt,state FROM steps WHERE backend='slurm'"
-                    )
-                    if state in batch.IN_FLIGHT
-                }
-            now = time.monotonic()
-            for marker in inbox.iterdir():
-                attempt = marker.name
-                if not re.fullmatch(r"[0-9a-f]{32}", attempt):
-                    continue
-                if attempt not in active:
-                    marker.unlink()
-                    deadlines.pop(attempt, None)
-                elif attempt not in deadlines:
-                    deadlines[attempt] = now + config.follow_up
-                    delay = 0.25
-                elif deadlines[attempt] <= now:
-                    log.warning("No terminal evidence for %s. Run reconcile --apply.", attempt)
-                    marker.unlink()
-                    del deadlines[attempt]
-            if not deadlines:
-                fcntl.flock(lease, fcntl.LOCK_UN)
-                return
-        try:
-            advance(db, jobs)
-        except slurm.SchedulerError:
-            log.exception("Slurm check failed. Inspect the run with reconcile.")
-        time.sleep(min(delay, max(0, min(deadlines.values()) - time.monotonic())))
-        delay = min(5.0, delay * 2)
+    checked_at = 0.0
+    draining: Future[None] | None = None
+    drain_requested = False
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        while True:
+            with db.claim_lock("mediation-inbox", wait=True):
+                markers = list(inbox.iterdir())
+                active: set[str] = set()
+                if markers:
+                    with db.read() as c:
+                        active = {
+                            attempt
+                            for attempt, state in c.exec_driver_sql(
+                                "SELECT attempt,state FROM steps WHERE backend='slurm'"
+                            )
+                            if state in batch.IN_FLIGHT
+                        }
+                now = time.monotonic()
+                for marker in markers:
+                    attempt = marker.name
+                    if not re.fullmatch(r"[0-9a-f]{32}", attempt):
+                        continue
+                    if attempt not in active:
+                        marker.unlink()
+                        deadlines.pop(attempt, None)
+                    elif attempt not in deadlines:
+                        deadlines[attempt] = now + config.follow_up
+                        delay = 0.25
+                    elif deadlines[attempt] <= checked_at:
+                        log.warning("No terminal evidence for %s. Run reconcile --apply.", attempt)
+                        marker.unlink()
+                        del deadlines[attempt]
+                if not deadlines and draining is None:
+                    fcntl.flock(lease, fcntl.LOCK_UN)
+                    return
+
+            if deadlines:
+                # Make a final observation at the deadline before dropping a notice.
+                checked_at = time.monotonic()
+                try:
+                    _inspect(db)
+                except slurm.SchedulerError:
+                    log.exception("Slurm check failed. Inspect the run with reconcile.")
+                else:
+                    drain_requested = True
+
+            if draining is not None and draining.done():
+                try:
+                    draining.result()
+                except slurm.SchedulerError:
+                    log.exception("Slurm dispatch failed. Inspect the run with reconcile.")
+                draining = None
+            if draining is None and drain_requested:
+                # The previous drain may have checked for work before the poll committed it.
+                draining = executor.submit(local.drain, db, jobs)
+                drain_requested = False
+
+            if deadlines:
+                time.sleep(min(delay, max(0, min(deadlines.values()) - time.monotonic())))
+                delay = min(5.0, delay * 2)
+            else:
+                time.sleep(0.25)
 
 
 if __name__ == "__main__":

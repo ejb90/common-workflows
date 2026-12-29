@@ -41,9 +41,22 @@ def digest(data: str) -> str:
 
 
 def uses_slurm(steps: Steps) -> bool:
-    return any(
-        isinstance(s, Task) and isinstance(s.scheduler, SlurmScheduler) for s in steps.values()
-    )
+    from .iteration import expand
+    from .strategies import Candidate
+
+    root = next(iter(steps.values()))
+    for address, step in steps.items():
+        if isinstance(step, Task) and isinstance(step.scheduler, SlurmScheduler):
+            return True
+        if isinstance(step, Iterator):
+            assert isinstance(root, Workflow)
+            seed = Candidate(id=1, parameters={step.strategy.parameter: step.strategy.lower})
+            if any(
+                isinstance(s, Task) and isinstance(s.scheduler, SlurmScheduler)
+                for s in expand(address, step, seed, root).values()
+            ):
+                return True
+    return False
 
 
 def snapshot(

@@ -13,13 +13,14 @@ from rich.console import Console
 from rich.text import Text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import api, batch, local, slurm
+from . import api, batch, iteration, local, slurm
 from .diagnostics import diagnose, export_diagnostics, render_report
 from .engine import Steps
 from .history import all_attempts
 from .models import (
     ArchiveMetadata,
     Database,
+    Iterator,
     SlurmScheduler,
     Task,
     _definition,
@@ -265,7 +266,7 @@ def _selection_counts(selections: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _compact_preview(steps: Steps, warnings: list[str]) -> None:
+def _compact_preview(steps: Steps, warnings: list[str], iterators: dict[str, Any]) -> None:
     """Show potential submissions in definition order, before admission or staging."""
     arrays = batch.preview_arrays(steps)
     members = {
@@ -275,6 +276,30 @@ def _compact_preview(steps: Steps, warnings: list[str]) -> None:
     }
     _human("Submission preview (dry run, nothing submitted)")
     for address, step in steps.items():
+        if address in iterators:
+            preview = iterators[address]
+            strategy = preview["strategy"]
+            first = preview["first_candidate"]["parameters"]
+            parameter = strategy["parameter"]
+            target = f" target={strategy['target']}" if "target" in strategy else ""
+            _human(
+                f"{address}  {strategy['method']} {parameter} in "
+                f"[{strategy['lower']}, {strategy['upper']}]{target} atol={strategy['atol']}"
+            )
+            _human(f"  First candidate: {parameter}={first[parameter]}  Later candidates unknown")
+            _human(
+                f"  Up to {preview['max_evaluations']} evaluations, "
+                f"{preview['max_task_executions']} task executions before retries"
+            )
+            for name, scheduler in preview["task_schedulers"].items():
+                _human(f"  {name}  {scheduler['backend']} ({scheduler['name']})")
+            observation = preview["observation"]
+            _human(
+                f"  Observe {observation['measurement']} from "
+                f"{observation['producer']}/{observation['source']}"
+            )
+            _human("  Outputs: " + ", ".join(output["path"] for output in preview["outputs"]))
+            continue
         if not isinstance(step, Task):
             label: str = step.mode
             if step.max_parallel:
@@ -414,8 +439,13 @@ def conduct(
         api.validate_boundaries(steps, start_at, stop_after, prior)
         if prior and start_at:
             api.validate_reuse(Store(prior), steps, start_at)
+        iterators = {
+            address: iteration.preview(address, step, workflow)
+            for address, step in steps.items()
+            if isinstance(step, Iterator)
+        }
         if compact:
-            _compact_preview(steps, warnings_for(workflow))
+            _compact_preview(steps, warnings_for(workflow), iterators)
             return
         click.echo(
             json.dumps(
@@ -428,6 +458,7 @@ def conduct(
                         else {}
                     ),
                     **({"selections": selections} if selections else {}),
+                    **({"iterators": iterators} if iterators else {}),
                     **({"parameter_spaces": _grid_preview(spaces)} if spaces else {}),
                     **({"steps": list(steps)} if selections or spaces else {}),
                     "warnings": warnings_for(workflow),

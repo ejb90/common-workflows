@@ -71,6 +71,9 @@ def test_unsuccessful_decision_preserves_command_and_blocks_successor(tmp_path, 
     [decision] = report["iterations"]
     assert decision["decision"] == "failed"
     assert reason in decision["detail"]
+    assert reason in decision["summary"]
+    assert decision["selected_evaluation"] is None
+    assert decision["measurements"] == ({"y": 0} if reason == "exhausted" else None)
     assert report["steps"][decision["producer"]]["exit_code"] == 0
     assert report["steps"]["study/after"]["state"] == "skipped"
     assert not (run.directory / "work/study/fit/solution.json").exists()

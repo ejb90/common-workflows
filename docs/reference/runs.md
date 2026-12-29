@@ -10,6 +10,11 @@
 
 `inspect_run(directory)` returns a dictionary with run metadata, a `steps` mapping keyed by full address and an ordered `events` list. Each step includes its state, attempt ID, exit code and diagnostic detail. Use the attempt ID to find logs under `attempts/`.
 
+Runs with iterators also include an [`iterations` list](../concepts/iteration.md#run-and-inspect-the-search)
+ordered by parent address and evaluation number. Each row includes
+`attempt_count`, `decision`, a human-readable `summary` and
+`selected_evaluation`. The same list appears in `viz DIRECTORY --json`.
+
 ::: common_workflows.inspect_run
 
 ## Task attempts

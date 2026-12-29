@@ -54,6 +54,12 @@ events or `--json` for automation. The JSON report includes `status`, a
 locates its logs under `attempts/ATTEMPT/stdout` and `attempts/ATTEMPT/stderr`
 inside the run directory.
 
+For runs with iterators, `viz DIRECTORY --json` also includes an
+[`iterations` list](../../concepts/iteration.md#run-and-inspect-the-search).
+Each evaluation records its candidate, task attempt count and decision
+summary. Use `selected_evaluation` on the converged row to locate the
+winning candidate.
+
 Use `viz DIRECTORY --attempts` to inspect prior attempts alongside the
 current attempt. Pass an earlier ID to `diagnose DIRECTORY --attempt ID`
 to inspect that attempt's evidence before a [manual retry](control.md#retry).

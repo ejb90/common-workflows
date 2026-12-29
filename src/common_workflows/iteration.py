@@ -19,13 +19,12 @@ from .models import (
     IteratorInput,
     Observation,
     Scheduler,
-    SlurmScheduler,
     Task,
     Workflow,
     _check_dependencies,
     _disjoint,
 )
-from .strategies import Candidate
+from .strategies import Candidate, SearchState
 
 _MAX_BYTES = 1024 * 1024
 
@@ -66,14 +65,6 @@ def validate_body(search: Iterator) -> None:
             raise ValueError("Iterator body cannot configure a database or result store")
         if isinstance(step, Task) and (step.result or step.restart):
             raise ValueError("Iterator body does not support result or restart tasks")
-        if (
-            isinstance(step, Task)
-            and step.retry
-            and isinstance(step.retry.scheduler, SlurmScheduler)
-        ):
-            raise ValueError("Iterator body retry requires a Bash scheduler")
-    if any(isinstance(step.scheduler, SlurmScheduler) for step in steps.values()):
-        raise ValueError("Iterator body requires Bash schedulers")
     if any(isinstance(step, Task) and step.archive_from for step in steps.values()):
         raise ValueError("Iterator body does not support archive_from tasks")
     _disjoint(
@@ -195,6 +186,40 @@ def producer_address(parent: str, search: Iterator, candidate: Candidate, produc
     )
 
 
+def preview(parent: str, search: Iterator, root: Workflow) -> dict[str, Any]:
+    """Use one real placement to report inherited settings under template addresses."""
+    first = search.ask(SearchState())
+    placed = expand(parent, search, first, root)
+    prefix = next(iter(placed)) + "/"
+    schedulers = {}
+    for address, step in placed.items():
+        if isinstance(step, Task):
+            assert step.scheduler
+            name = (
+                search.body.address_key
+                if isinstance(search.body, Task)
+                else address.removeprefix(prefix)
+            )
+            schedulers[name] = step.scheduler.model_dump(mode="json")
+    return {
+        **search.model_dump(
+            mode="json",
+            include={
+                "body",
+                "strategy",
+                "max_evaluations",
+                "observation",
+                "final_files",
+                "outputs",
+            },
+        ),
+        "task_schedulers": schedulers,
+        "first_candidate": first.model_dump(mode="json"),
+        "future_candidates": None,
+        "max_task_executions": len(schedulers) * search.max_evaluations,
+    }
+
+
 def expand(
     parent: str, search: Iterator, candidate: Candidate, root: Workflow
 ) -> dict[str, Task | Workflow]:
@@ -210,16 +235,12 @@ def expand(
         raise ValueError("Candidate parameter is undeclared or outside bounds")
     if search.path is None or search.scheduler is None:
         raise ValueError("Iterator must be resolved before expansion")
-    if isinstance(search.scheduler, SlurmScheduler) or isinstance(root.scheduler, SlurmScheduler):
-        raise ValueError("Iterator execution requires Bash schedulers")
     name = f"eval-{candidate.id:06d}"
     result: dict[str, Task | Workflow] = {}
 
     def place(
         node: Task | Workflow, address: str, directory: Path, inherited: Scheduler
     ) -> Task | Workflow:
-        if isinstance(node.scheduler, SlurmScheduler):
-            raise ValueError("Iterator body requires Bash schedulers")
         scheduler = node.scheduler or inherited
         inputs = [
             item.model_copy(

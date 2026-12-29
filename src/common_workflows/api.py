@@ -95,7 +95,7 @@ def _validate_evidence(db: Store, current: dict[str, Row], addresses: list[str])
             if inputs != json.loads(r["inputs"]):
                 raise ValueError("inputs changed")
             if r["state"] == "succeeded" and verify(
-                db.steps[a], db.workspace, r["started_ns"]
+                effective[a], db.workspace, r["started_ns"]
             ) != json.loads(r["outputs"]):
                 raise ValueError("outputs changed")
         except (OSError, ValueError, TypeError) as exc:
@@ -334,7 +334,9 @@ def retry(directory: Path, step: str, *, override: Retry | None = None, jobs: in
         raise ValueError("jobs must be positive")
     db = Store(directory)
     db.check_mount()
-    task = db.steps.get(step)
+    with db.read() as c:
+        effective = db.execution(c)
+    task = effective.get(step)
     if not isinstance(task, Task) or not db.multiple:
         raise ValueError("Expected a full task address in a run with attempt history")
     with db.read() as c:
@@ -351,7 +353,7 @@ def retry(directory: Path, step: str, *, override: Retry | None = None, jobs: in
     ancestors = [a for a in current if step.startswith(a + "/")]
     reopen: list[str] = []
     for a in ancestors:
-        group = db.steps[a]
+        group = effective[a]
         assert isinstance(group, Workflow)
         if current[a]["state"] != "failed":
             raise ValueError("Cannot reopen a completed group")

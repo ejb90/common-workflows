@@ -17,9 +17,9 @@ callbacks and competing launchers. Gate 5 has passed simulated and isolated
 single-node Slurm testing.
 [Automatic Slurm mediation](docs/guides/slurm.md#automatic-mediation) is opt-in.
 The callback and one-shot worker passed [simulated tests](history/slurm-mediation.md).
-Real-site acceptance remains open. [Local iteration](docs/concepts/iteration.md)
-supports bounded searches and recovery. Slurm iteration, other Gate 4
-expansion and PostgreSQL are deferred.
+Real-site acceptance remains open. [Iteration](docs/concepts/iteration.md)
+supports bounded local and Slurm searches. Other Gate 4 expansion and
+PostgreSQL remain deferred.
 The [CLI presentation update](history/cli-presentation.md) uses Rich Click
 throughout the command tree.
 The documentation groups concepts and recipes by topic, with separate
@@ -258,7 +258,7 @@ cluster.
 ## Deferred delivery
 
 - [ ] **Gate 4** — Runtime dynamic suites, manifest-driven parameter spaces,
-  deterministic sampling and [Slurm iteration](#gate-4-iterator). Validate
+  deterministic sampling. Validate
   zero, one, many, invalid and excessive counts, interrupted expansion,
   replay, cancellation and convergence limits. Static suites and Slurm arrays
   are already supported.
@@ -268,8 +268,9 @@ cluster.
 ### Automatic Slurm mediation
 
 The [end-of-job callback](history/slurm-mediation.md) hands off to one
-temporary worker per run on the host that owns SQLite. Compute nodes at the
-target site can run `sbatch`. The callback transport still needs site testing.
+temporary worker per run on the host that owns SQLite. The worker can poll
+Slurm while local workflow work is in progress. Compute nodes at the target
+site can run `sbatch`. The callback transport still needs site testing.
 
 - [ ] Under Gate 5 authorisation, check the site's non-interactive transport,
   hostname, session cleanup after logout, Slurm client environment and
@@ -289,21 +290,19 @@ target site can run `sbatch`. The callback transport still needs site testing.
 The [iteration guide](docs/concepts/iteration.md) includes equivalent Python
 and YAML workflows, local result selection, recovery and fork boundaries.
 
-### 3. Integrate inspection and Slurm
+[Phase 3a inspection](history/iterator-phase-3a.md) is complete. Dry runs
+show the first candidate and task budget. Saved reports include attempt
+counts, decision summaries and the selected evaluation.
 
-- [ ] Preview the template, seeds, limits and unknown future work in dry runs.
-  Add attempt counts and human-readable decision summaries to the saved
-  history exposed by `inspect_run` and `viz --json`. Document equivalent
-  Python and YAML recipes for minimisation and batch execution.
-- [ ] Use the same decision path for reconciliation and
-  [automatic Slurm mediation](#automatic-slurm-mediation). Require
-  terminal scheduler evidence, zero receipt and verified outputs. Simulate
-  delayed accounting, lost acknowledgements, duplicate receipts, cancellation
-  and retries. Never speculate on future candidates or extend a frozen array.
-  Verify the same sequence and one downstream release locally and in simulation.
-  Keep authorised site checks separate under Gate 5.
-- [ ] Run the supported Python matrix, lint, formatting, type checks, strict
-  docs and fresh-wheel migration and resume tests before delivery.
+[Slurm iteration](history/iterator-slurm.md) supports mixed and inherited
+schedulers, generated task dispatch, retries and reconciliation using the
+existing scheduler configuration. Simulated tests cover arrays and delayed
+accounting. Real-site acceptance remains under Gate 5.
+
+- [ ] Verify the installed wheel can resume pre-change local and simulated
+  Slurm iterator runs, and check SQLite integrity.
+- [ ] Verify iteration callbacks and shared paths on an authorised Gate 5
+  target with a known account and partition.
 
 ### 4. Extend strategies after the first release
 

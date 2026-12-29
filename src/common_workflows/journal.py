@@ -80,13 +80,55 @@ def _decode(entry: Entry) -> Entry:
     return entry
 
 
+def _summary(row: Entry) -> str:
+    """Describe the saved decision, without asking the strategy to replay it."""
+    decision = row["decision"]
+    if decision == "continue":
+        state = row["state"]
+        if interval := state["interval"]:
+            parameter = state["strategy"]["parameter"]
+            low, high = (
+                state["history"][index - 1]["candidate"]["parameters"][parameter]
+                for index in interval
+            )
+            return f"Continue with {parameter} in [{low}, {high}]"
+        return "Continue with the upper bound"
+    reason = row["detail"]
+    if decision == "converged":
+        criterion = "Interval tolerance" if reason == "interval_tolerance" else "Target tolerance"
+        return f"Converged. {criterion} met. Selected evaluation {row['selected_evaluation']}"
+    if decision == "failed":
+        explanation = {
+            "exhausted": "evaluation budget exhausted",
+            "invalid_bracket": "endpoint measurements do not bracket the target",
+            "precision_limit": "no representable candidate remains",
+        }.get(reason, reason or "the body did not supply a verified observation")
+        return f"Failed. {explanation}"
+    return decision.capitalize()
+
+
 def entries(c: Connection) -> list[Entry]:
-    return [
-        _decode(dict(row))
-        for row in c.exec_driver_sql(
-            "SELECT * FROM iterations ORDER BY parent,evaluation"
-        ).mappings()
-    ]
+    # Expansion reserves attempts even for tasks that will be skipped. Count
+    # each task's staging claim once, including retries and staging failures.
+    counts = dict(
+        c.exec_driver_sql(
+            """SELECT a.address, count(DISTINCT a.attempt)
+           FROM attempts a JOIN event_evidence d USING(attempt) JOIN events e USING(seq)
+           WHERE e.state='staging' GROUP BY a.address"""
+        ).all()
+    )
+    result = []
+    for saved in c.exec_driver_sql(
+        "SELECT * FROM iterations ORDER BY parent,evaluation"
+    ).mappings():
+        row = _decode(dict(saved))
+        row["attempt_count"] = sum(counts.get(address, 0) for address in row["body"])
+        row["selected_evaluation"] = (
+            row["state"]["best"]["candidate"]["id"] if row["decision"] == "converged" else None
+        )
+        row["summary"] = _summary(row)
+        result.append(row)
+    return result
 
 
 def entry(c: Connection, parent: str, evaluation: int | None = None) -> Entry:

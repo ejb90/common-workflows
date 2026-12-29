@@ -49,10 +49,12 @@ def _matches(policy: Retry, row: Row, source: str, facts: Row) -> bool:
 
 def select(db: Store, address: str, policy: Retry, current: Row) -> tuple[Task, Row]:
     """Select one coherent generation. Never mix dumps from different attempts."""
-    original = db.steps[address]
+    with db.read() as c:
+        effective = db.execution(c)
+    original = effective[address]
     assert isinstance(original, Task)
     task = retry_task(original, policy)
-    _check_dependencies({**db.steps, address: task})
+    _check_dependencies({**effective, address: task})
     requested = [item for item in policy.inputs or [] if isinstance(item, CheckpointInput)]
     if not requested:
         return task, {}

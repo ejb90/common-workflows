@@ -19,8 +19,12 @@ Waiting for terminal state in that handler would hold the job open.
 The receiver validates run identity, host, attempt and receipt, writes a
 local notice and returns. One detached worker polls for a bounded period,
 using the normal scheduler, receipt and output checks. It honours the original
-local job limit. Verification, local tasks and delayed retries can continue
-beyond the observation window.
+local job limit. In a mixed workflow, polling continues while verification,
+local tasks and delayed retries run. The worker can record terminal evidence
+from Slurm during that work. One path in the same process handles staging,
+verification and dispatch under the existing claim and admission rules. A
+notice gets a final scheduler check before expiry. The worker exits when
+notice processing and the work it started are both complete.
 
 The short inbox lock serialises enqueue and shutdown. A separate exclusive
 file lock passes to the worker through an inherited file descriptor.
@@ -47,3 +51,8 @@ unresolved.
   check. Ruff, ty and strict MkDocs passed.
 - The tests used a local command transport. No live Slurm submission or SSH
   connection was made. Site acceptance remains in [PLAN.md](../PLAN.md#automatic-slurm-mediation).
+- The mixed-workflow regression holds a local task open until the worker
+  records terminal evidence for another Slurm job. It then releases the local
+  task and checks that callbacks advance the run, submit the successor once
+  and release the worker lease. It reproduced the stall before the fix. All
+  23 mediation tests passed on Python 3.12, 3.13 and 3.14.

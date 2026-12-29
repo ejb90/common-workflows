@@ -1056,32 +1056,30 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
         return occurrence
 
     visit(root, "", Path(), None)
+    iterators = {a: step for a, step in steps.items() if isinstance(step, Iterator)}
+    from .iteration import expand
+    from .strategies import Candidate
+
+    placed = steps.copy()
+    for address, search in iterators.items():
+        seed = Candidate(id=1, parameters={search.strategy.parameter: search.strategy.lower})
+        placed.update(expand(address, search, seed, root))
     if (
         root.mediation
         and check_producers
         and not any(
             isinstance(step, Task) and isinstance(step.scheduler, SlurmScheduler)
-            for step in steps.values()
+            for step in placed.values()
         )
     ):
         raise ValueError("Slurm mediation requires at least one Slurm task")
     if implicit and any(
-        isinstance(s, Task) and isinstance(s.scheduler, SlurmScheduler) for s in steps.values()
+        isinstance(s, Task) and isinstance(s.scheduler, SlurmScheduler) for s in placed.values()
     ):
         raise ValueError(
             "Slurm workflows require an explicit BashScheduler for local tasks to avoid "
             f"accidental execution on the login node: {', '.join(implicit)}"
         )
-    iterators = {a: step for a, step in steps.items() if isinstance(step, Iterator)}
-    if iterators and any(isinstance(step.scheduler, SlurmScheduler) for step in steps.values()):
-        raise ValueError("Iterator execution requires Bash schedulers throughout the run")
-    if iterators:
-        from .iteration import expand
-
-        # Check placement without advancing a strategy when decoding an existing run.
-        for address, search in iterators.items():
-            seed = Candidate(id=1, parameters={search.strategy.parameter: search.strategy.lower})
-            expand(address, search, seed, root)
     if check_producers:
         _check_dependencies(steps)
     return steps

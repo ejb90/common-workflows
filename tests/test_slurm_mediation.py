@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -11,6 +12,7 @@ import pytest
 
 import common_workflows as cw
 from common_workflows import slurm
+from common_workflows.store import Store
 
 
 def receiver():
@@ -106,6 +108,71 @@ def test_end_of_job_waits_for_accounting_then_dispatches_once(site):
     wait_for(run, "study", "succeeded")
     assert not (site / "93.args").exists()
     assert not (site / "shared files/run.sqlite").exists()
+
+
+def test_mediation_polls_slurm_while_local_work_is_running(site):
+    release = site / "release local task"
+    cases = cw.Workflow(
+        name="cases",
+        mode="parallel",
+        tasks=[
+            cw.Workflow(
+                name="branch",
+                tasks=[
+                    cw.Task(name="first", commands=["true"]),
+                    cw.Task(
+                        name="local",
+                        scheduler=cw.BashScheduler(),
+                        commands=[
+                            f"while [[ ! -f {shlex.quote(str(release))} ]]; do sleep 0.1; done"
+                        ],
+                    ),
+                ],
+            ),
+            cw.Task(name="second", commands=["true"]),
+        ],
+    )
+    run = cw.conduct(
+        workflow(first=cases),
+        directory=site / "db",
+        shared_directory=site / "shared",
+        jobs=1,
+    )
+    first = wait_for(run, "study/cases/branch/first", "submitted")["job_id"]
+    second = wait_for(run, "study/cases/second", "submitted")["job_id"]
+    # The second job sends its callback before terminal evidence is visible.
+    (site / "queue").write_text(f"{second}|RUNNING\n")
+    assert launch(site, second) == 0
+    wait_for(run, "study/cases/second", "running")
+    try:
+        (site / "history").write_text(f"{first}|COMPLETED\n")
+        assert launch(site, first) == 0
+        wait_for(run, "study/cases/branch/local", "running")
+        # The local job stays blocked while accounting becomes visible.
+        (site / "history").write_text(f"{first}|COMPLETED\n{second}|COMPLETED\n")
+        (site / "queue").write_text("")
+        wait_for(run, "study/cases/second", "verify")
+        steps = cw.inspect_run(run.directory)["steps"]
+        assert steps["study/cases/branch/local"]["state"] == "running"
+        assert steps["study/reduce"]["state"] == "waiting"
+    finally:
+        release.touch()
+
+    reduce = wait_for(run, "study/reduce", "submitted")["job_id"]
+    assert launch(site, reduce) == 0
+    with (site / "history").open("a") as history:
+        history.write(f"{reduce}|COMPLETED\n")
+    wait_for(run, "study", "succeeded")
+    assert len(list(site.glob("*.args"))) == 3
+    store = Store(run.directory)
+    deadline = time.monotonic() + 10
+    while True:
+        with store.claim_lock("mediation-worker", wait=False) as available:
+            if available:
+                break
+        if time.monotonic() >= deadline:
+            pytest.fail("Mediation worker kept its lease after the workflow finished")
+        time.sleep(0.1)
 
 
 def test_callback_argv_and_receipt_precede_notification(site):

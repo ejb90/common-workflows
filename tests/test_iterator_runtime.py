@@ -89,6 +89,10 @@ def test_documented_mesh_code_analysis_runs_locally(tmp_path: Path):
     assert [row["candidate"]["parameters"]["x"] for row in rows] == [0, 4, 2, 3]
     assert [row["measurements"]["response"] for row in rows] == [0, 16, 4, 9]
     assert [row["decision"] for row in rows] == ["continue"] * 3 + ["converged"]
+    assert [row["attempt_count"] for row in rows] == [3] * 4
+    assert "upper bound" in rows[0]["summary"]
+    assert "[2.0, 4.0]" in rows[2]["summary"]
+    assert rows[-1]["selected_evaluation"] == 4
     for index, row in enumerate(rows, 1):
         prefix = f"{parent}/eval-{index:06d}"
         assert row["producer"] == f"{prefix}/analysis"
@@ -141,6 +145,20 @@ def test_failed_body_has_no_measurement_or_successful_solution(tmp_path: Path):
     assert report["steps"]["study/after"]["state"] == "skipped"
     assert not (run.directory / "work/study/fit/solution.json").exists()
     assert all(row["measurements"] is None for row in report["iterations"])
+    [failed] = report["iterations"]
+    assert failed["attempt_count"] == 1
+    assert failed["summary"].startswith("Failed")
+    assert failed["selected_evaluation"] is None
+
+
+def test_skipped_iterator_does_not_count_reserved_attempts(tmp_path: Path):
+    workflow = Workflow(name="study", tasks=[Task(name="setup", commands=["exit 7"]), search()])
+    run = cw.conduct(workflow, directory=tmp_path / "run")
+    [skipped] = cw.inspect_run(run.directory)["iterations"]
+    assert skipped["decision"] == "skipped"
+    assert skipped["summary"] == "Skipped"
+    assert skipped["attempt_count"] == 0
+    assert skipped["measurements"] is skipped["selected_evaluation"] is None
 
 
 def test_parallel_iterators_have_independent_ordered_journals(tmp_path: Path):
@@ -226,10 +244,11 @@ def test_retry_keeps_one_candidate_and_records_successful_attempt(tmp_path: Path
     assert rows[0]["attempt"] == tries[-1]["attempt"]
 
 
-def test_slurm_iterator_is_rejected_before_run_creation(tmp_path: Path):
+def test_slurm_iterator_requires_shared_directory(tmp_path: Path):
     directory = tmp_path / "run"
-    with pytest.raises(ValueError, match=r"[Ss]lurm|[Ii]terator"):
-        search(scheduler=cw.SlurmScheduler())
+    workflow = Workflow(name="study", tasks=[search(scheduler=cw.SlurmScheduler())])
+    with pytest.raises(ValueError, match="shared_directory"):
+        cw.conduct(workflow, directory=directory)
     assert not directory.exists()
 
 
@@ -297,6 +316,10 @@ def test_interrupted_assessment_reconciles_without_duplicate_candidates(
         cw.conduct(Workflow(name="study", tasks=[search()]), directory=path)
     report = cw.inspect_run(path)
     assert report["iterations"][0]["decision"] == "pending"
+    [pending] = report["iterations"]
+    assert pending["summary"] == "Pending"
+    assert pending["attempt_count"] == 1
+    assert pending["measurements"] is pending["selected_evaluation"] is None
     with ThreadPoolExecutor(max_workers=2) as pool:
         reports = list(pool.map(lambda _: cw.reconcile(path, apply=True), range(2)))
     assert reports

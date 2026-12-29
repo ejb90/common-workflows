@@ -5,9 +5,11 @@ selects a candidate, and the body reads that candidate from a JSON file.
 After the body succeeds, the strategy uses a measurement from a declared output
 to decide whether to propose another candidate.
 
-Local execution admits one body at a time. Separate iterators can run in
-parallel under the surrounding workflow's admission limits. Workflows with
-iterators currently require Bash schedulers throughout the run.
+Each iterator admits one evaluation at a time. Separate iterators can run in
+parallel under the surrounding workflow's admission limits. Body tasks inherit
+the iterator's scheduler unless a nested workflow or task overrides it.
+See [minimise a response with Slurm](../examples/cookbook/slurm/iteration.md)
+for a scheduled solver with local analysis.
 
 ## Define a target search
 
@@ -131,7 +133,7 @@ to the body.
 The body can also be a single `Task`. An iterator requires a positive
 `max_evaluations`. Endpoints count against the budget. A body cannot contain
 another iterator. Define the iterator inside a root workflow. The body can
-use local tasks and groups with body-relative producers. It cannot define
+use tasks and groups with body-relative producers. It cannot define
 a database, result store, result publication, result restart or archive-from
 task. The runner checks that the maximum number of evaluations fits the
 workflow size and depth limits before creating a run.
@@ -139,28 +141,77 @@ workflow size and depth limits before creating a run.
 Keep configuration fixed and pass candidates through
 `IteratorInput`, which reserves a private destination in each requesting task.
 
+## Preview the search
+
+From the repository root, check the first candidate and the maximum work
+before creating a run. The preview runs no body commands and contacts no
+scheduler.
+
+```sh
+uv run --locked common-workflows conduct examples/iterator.yaml --dry-run --compact
+uv run --locked common-workflows conduct examples/iterator.yaml --dry-run
+```
+
+The compact preview starts at `x = 0`. Each evaluation has three tasks.
+With four evaluations available, the search can run up to 12 tasks before
+retries. It can stop sooner if a measurement meets the tolerance.
+
+In the full JSON, look up `iterators["study/fit"]`. Compare the `body`
+template with `task_schedulers` to see the effective scheduler for each
+task. Check `strategy` for the bounds, target and tolerance, `observation`
+for the measurement to read, and `outputs` and `final_files` for what the
+iterator will publish. Only `first_candidate` is known in advance.
+`future_candidates` is `null` because later proposals depend on measurements.
+
 ## Run and inspect the search
 
-Pass the workflow to `conduct(workflow, directory=Path("runs/study"))` for a
-local run in a fresh directory. From the repository root, run the bundled example in a fresh directory.
+Use `conduct(workflow, directory=Path("runs/study"))` in Python or run the
+bundled YAML example below. Choose a fresh directory for each run.
 
 ```sh
 uv run --locked common-workflows conduct examples/iterator.yaml --directory runs/study
+uv run --locked common-workflows viz runs/study --json
 cat runs/study/work/study/fit/solution.json
 ```
 
-The example evaluates `0`, `4`, `2` and `3`, then publishes the converged
-result. Each evaluation has its own address and workspace, such as
+The JSON report and `inspect_run` expose the same `iterations` list, ordered
+by parent address and evaluation number. To run the bundled example and print its
+decisions entirely in Python, use a fresh directory.
+
+```python
+from pathlib import Path
+
+from common_workflows import conduct, inspect_run, load_spec
+
+workflow, _ = load_spec(Path("examples/iterator.yaml"))
+run = conduct(workflow, directory=Path("runs/python-study"))
+for row in inspect_run(run.directory)["iterations"]:
+    if row["parent"] == "study/fit":
+        print(row["evaluation"], row["candidate"]["parameters"], row["summary"])
+```
+
+| Evaluation | x | Response | Task attempts | Decision | Selected evaluation |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0 | 0 | 3 | `continue` | — |
+| 2 | 4 | 16 | 3 | `continue` | — |
+| 3 | 2 | 4 | 3 | `continue` | — |
+| 4 | 3 | 9 | 3 | `converged` | 4 |
+
+Use `summary` for display and `decision` for automation. The decision can be
+`pending`, `continue`, `converged`, `failed`, `skipped` or `cancelled`.
+Only a converged row sets `selected_evaluation` to the winning evaluation
+number. It can point to an earlier row in a minimisation.
+
+`attempt_count` counts task attempts that reached staging, including retries
+and staging failures. For example, one retry of `code` raises the count
+from three to four for that candidate and consumes no additional evaluation.
+Each evaluation has its own address and workspace, such as
 `study/fit/eval-000001/code`. A single-task body occupies the evaluation
 address itself, such as `study/fit/eval-000001`.
 
-Use `inspect_run(run.directory)["iterations"]` to inspect the decision history.
-Each entry records the parent, evaluation, candidate and decision. The decision
-can be `pending`, `continue`, `converged`, `failed`, `skipped` or `cancelled`.
-A decision based on a valid observation includes
-the resulting search state, producer address, attempt, SHA-256 digest and
-measurements. A failed body has no measurement. Task retries reuse the
-candidate and keep separate attempt histories within one evaluation.
+A decision based on a valid observation includes the resulting search
+state, producer address, producer attempt ID, SHA-256 digest and
+`measurements`. A failed body supplies no measurement.
 
 ## Consume the selected result
 

@@ -90,6 +90,7 @@ nav:
               - Pause and combine results: examples/cookbook/suites/restart.md
       - Run on Slurm:
           - Preview an array: examples/cookbook/slurm/arrays.md
+          - Minimise a response: examples/cookbook/slurm/iteration.md
           - Slurm pilot: guides/slurm.md
       - Recover or reuse work:
           - Pause and resume: examples/cookbook/restart.md

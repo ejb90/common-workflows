@@ -74,10 +74,11 @@ def mediate(db: Store, attempt: str) -> str:
             ).first()
         ):
             return "ignored"
-        if r is None or not isinstance(db.steps[r[0]], Task):
+        effective = db.execution(c)
+        if r is None or not isinstance(effective[r[0]], Task):
             raise ValueError("Unknown task attempt")
         a = r[0]
-        if getattr(db.steps[a].scheduler, "backend", None) == "slurm":
+        if getattr(effective[a].scheduler, "backend", None) == "slurm":
             raise ValueError("Slurm receipts require scheduler evidence. Use reconcile --apply.")
     log.debug("Reading local receipt for %s attempt %s", a, attempt)
     code = int((db.directory / "attempts" / attempt / "exit").read_text())

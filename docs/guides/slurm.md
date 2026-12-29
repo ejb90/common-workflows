@@ -110,6 +110,26 @@ In a mixed workflow, explicitly assign `BashScheduler()` or a YAML profile with 
 
 See the Slurm manuals for [allocation flags](https://slurm.schedmd.com/sbatch.html), [array indices and throttling](https://slurm.schedmd.com/job_array.html), [live states](https://slurm.schedmd.com/squeue.html), [accounting](https://slurm.schedmd.com/sacct.html) and [cancellation](https://slurm.schedmd.com/scancel.html).
 
+## Advance an iterator
+
+In a [mixed search](../examples/cookbook/slurm/iteration.md), assign the
+Slurm profile to the iterator and explicitly override it with a Bash profile
+for tasks that run locally. Use the two directories below even if only one
+task inside the body uses Slurm. The submission host stages each candidate
+in the shared workspace and keeps the search history in local SQLite.
+
+After each job finishes, use `reconcile DIRECTORY --apply` on the local
+run directory or enable [automatic mediation](#automatic-mediation) before
+launch. The host checks for scheduler success, a zero exit receipt and
+verified outputs before advancing. If accounting is delayed, wait and
+reconcile again. A missing submission acknowledgement requires
+[operator review](recovery.md#apply-a-recovery-decision).
+
+Only eligible parallel siblings within the current evaluation can share
+an array. A retry keeps the same candidate. The host creates the next
+evaluation only after assessing the current measurement. On convergence,
+look for `solution.json` under the iterator's shared work directory.
+
 ## Prepare two directories
 
 Choose two fresh, non-overlapping directories. Neither may contain the other. The submission host needs `sbatch`, `squeue`, `sacct` and `scancel` on its path. Compute nodes need Bash, the programs used in the payload and access to the shared directory at the **same absolute path**.
@@ -222,10 +242,12 @@ The two time limits serve different purposes.
   [payload timeout](../reference/cli/start.md#limit-time-spent-in-task-commands)
   to `timeout: {reserve: 30, grace: 5}` to stop the payload after 270 seconds.
 - `follow_up` sets the window in seconds for observing terminal scheduler
-  evidence. Verification, local work and retries can take additional time.
-  The receiver starts a detached, one-shot check. A run-local lock
-  serialises automatic checks. The normal reconciliation rules still require scheduler success, a zero receipt and
-  verified outputs before releasing a successor.
+  evidence for a notified attempt. One detached worker per run continues
+  polling Slurm and can record terminal evidence while verification, local
+  tasks or retries are in progress. It makes a final check before expiring a
+  notice and exits when it has no more notices or work to process. The worker
+  admits successors under the usual workflow rules. A Slurm task succeeds
+  only with terminal scheduler success, a zero receipt and verified outputs.
 
 If the workflow stalls, check `attempts/<id>/callback.log` in the shared
 directory for transport errors and `.recovery/mediation.log` in the local

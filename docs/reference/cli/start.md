@@ -82,6 +82,19 @@ after the samples finish. Actual array membership
 depends on which tasks are ready together at submission time. Omit `--compact`
 to inspect the full JSON, including scripts and scheduler arguments.
 
+### Preview an iterator
+
+```sh
+common-workflows conduct examples/iterator.yaml --dry-run --compact
+```
+
+The [search preview](../../concepts/iteration.md#preview-the-search) shows
+the first candidate and the tasks in one evaluation. Omit `--compact`
+for the JSON `iterators` mapping keyed by full address. Each entry gives
+the evaluation budget in `max_evaluations` and the upper bound on body task
+executions before retries in `max_task_executions`. Future evaluations have
+no assigned addresses at preview time.
+
 ### Preview a parameter grid
 
 Supply a [Python or YAML definition](../../examples/cookbook/grid.md) and any

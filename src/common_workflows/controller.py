@@ -82,7 +82,10 @@ def assess(db: Store, row: Row, search: Iterator, steps: Steps) -> bool:
             return False
         if step_row(c, producer)["attempt"] != source["attempt"]:
             raise ValueError("Observation producer attempt changed")
-        if body and len(db.steps) + len(body) > MAX_STEPS:
+        if (
+            body
+            and c.exec_driver_sql("SELECT count(*) FROM steps").scalar_one() + len(body) > MAX_STEPS
+        ):
             decision, detail, body = (
                 "failed",
                 "Iterator expansion exceeds workflow size limit",

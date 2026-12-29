@@ -66,6 +66,9 @@ helper or preview the YAML selection with `conduct --list-models` before running
 
 ## Run on Slurm
 
+[Minimise a response](cookbook/slurm/iteration.md) with a Slurm solver and
+local analysis inside an iterator.
+
 [Preview a Slurm array](cookbook/slurm/arrays.md) and see how ready
 siblings share a submission with a fixed index map.
 
