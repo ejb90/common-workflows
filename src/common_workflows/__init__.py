@@ -31,7 +31,8 @@ from .models import (
 )
 from .parameter_space import ParameterSpace
 from .parametrisation import Parametrisation
-from .results import Artifact, LocalResultStore, ResultStore, SimulationResult
+from .remote import RemoteResultStore
+from .results import Artifact, LocalResultStore, ResultStore, SharedResultStore, SimulationResult
 from .specification import load_spec
 from .strategies import Bisection, Candidate, GoldenSection, SearchState
 from .suite import Suite
@@ -58,6 +59,7 @@ __all__ = [
     "ParameterSpace",
     "Parametrisation",
     "PayloadTimeout",
+    "RemoteResultStore",
     "Restart",
     "Result",
     "ResultStore",
@@ -65,6 +67,7 @@ __all__ = [
     "RetryOn",
     "Run",
     "SearchState",
+    "SharedResultStore",
     "SimulationResult",
     "SlurmMediation",
     "SlurmScheduler",

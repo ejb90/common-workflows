@@ -14,6 +14,7 @@ from rich.text import Text
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import api, batch, iteration, local, slurm
+from .archive_cli import register as _register_archive
 from .diagnostics import diagnose, export_diagnostics, render_report
 from .engine import Steps
 from .history import all_attempts
@@ -687,3 +688,6 @@ def retry(directory: Path, step: str, override: Path | None, jobs: int) -> None:
         except yaml.YAMLError as exc:
             raise ValueError(str(exc)) from exc
     report(api.retry(directory, step, override=policy, jobs=jobs))
+
+
+_register_archive(main)

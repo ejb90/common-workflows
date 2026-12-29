@@ -4,7 +4,7 @@
 
 | Model | Required fields | Common options |
 | --- | --- | --- |
-| `Task` | `name` and either non-empty `commands` or `archive_from` with `archive` | `key`, `path`, `inputs`, `outputs`, `scheduler`, `result`, `restart`, `checkpoints`, `retry`, `archive` |
+| `Task` | `name` and either non-empty `commands` or `archive_from` with `archive` | `key`, `path`, [`share_with`](../guides/files.md#share-a-task-directory), `inputs`, `outputs`, `scheduler`, `result`, `restart`, `checkpoints`, `retry`, `archive` |
 | `Workflow` | `name`, non-empty `tasks` | Shared step fields plus `mode`, `failure`, `success`, `max_parallel` and root-only `database` and `result_store` |
 | [`Parametrisation`](helpers.md#expand-a-task-with-parameters) | `values` | `bindings` for task fields |
 | [`ParameterSpace`](helpers.md#run-a-parameter-grid) | `name`, `template`, `axes` | Workflow settings including `max_parallel` |

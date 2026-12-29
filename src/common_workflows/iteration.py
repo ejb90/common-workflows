@@ -61,6 +61,8 @@ def validate_body(search: Iterator) -> None:
         if path.parts and path.parts[0].startswith("eval-"):
             raise ValueError("Iterator paths cannot occupy generated evaluation directories")
     for step in steps.values():
+        if isinstance(step, Task) and step.share_with is not None:
+            raise ValueError("Iterator bodies do not support share_with")
         if isinstance(step, Workflow) and (step.database or step.result_store):
             raise ValueError("Iterator body cannot configure a database or result store")
         if isinstance(step, Task) and (step.result or step.restart):

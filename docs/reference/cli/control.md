@@ -151,3 +151,117 @@ for directory layout and defaults.
 Repeating a command verifies and reuses a matching archive. A conflict or
 checksum mismatch returns a nonzero exit code. See the
 [example using the bundled workflow](../../examples/cookbook/runs/archive.md#archive-by-result-id).
+
+## archive
+
+Create an archive from a successful step in an existing run. The command
+uses that attempt's recorded output digests and checks its source files.
+Select the full step address shown by `viz`.
+
+```sh
+common-workflows archive create runs/demo --step demo/total \
+  --destination archives --name total --compression gzip --dry-run
+common-workflows archive create runs/demo --step demo/total \
+  --destination archives --name total --compression gzip
+```
+
+The preview reports the selected paths and effective settings without creating
+an archive or scheduler job. Actual publication returns a JSON report with the archive location.
+The source run and its history remain unchanged. Repeat the command to verify
+and reuse a matching publication. A conflicting archive causes an error.
+
+### Archive options and TOML defaults
+
+Pass settings as command-line options or put them in an `[archive]` table.
+The command reads `${XDG_CONFIG_HOME:-~/.config}/common-workflows/config.toml`
+when present. `--config archive.toml` overrides those defaults. Explicit CLI
+options override the resulting TOML settings. Relative destination and job
+directory paths in TOML resolve beside the declaring file. Relative paths
+passed on the CLI resolve from the invocation directory.
+
+```toml
+[archive]
+step = "demo/total"
+destination = "archives"
+name = "total"
+compression = "gzip"
+outputs = ["answer.txt"]
+include = ["**"]
+exclude = ["*.tmp"]
+
+[archive.container]
+mode = "0640"
+
+[archive.contents]
+mode = "0640"
+directory_mode = "0750"
+```
+
+```sh
+common-workflows archive create runs/demo --config archive.toml --dry-run
+common-workflows archive create runs/demo --config archive.toml --name review
+```
+
+Use `--output PATH`, `--include PATTERN` and `--exclude PATTERN` repeatedly
+to select verified output paths and filter their contents. Metadata options
+use the same names as `archive-result`, including `--container-mode`,
+`--contents-mode`, `--contents-directory-mode`, and owner and group settings.
+See [archive permissions](../../guides/files.md#set-archive-permissions-and-ownership)
+for the distinction between container and contents metadata.
+
+### Submit a standalone archive to Slurm
+
+Set a named profile in the main TOML configuration or the archive TOML.
+`--slurm` selects `default`, and `--scheduler-profile transfer` selects
+`[slurm.transfer]`. Account, partition and resource settings can be overridden
+on the command line. Use `--local` to override `slurm = true` from TOML.
+
+```toml
+[slurm.default]
+partition = "transfer"
+account = "project"
+wallclock = "01:00:00"
+cpus_per_task = 1
+memory_per_node_mb = 1024
+
+[archive]
+slurm = true
+scheduler_profile = "default"
+job_directory = "archive-job"
+shared_directory = "/shared/project/archive-job"
+```
+
+```sh
+common-workflows archive create runs/demo --config archive.toml --dry-run
+common-workflows archive create runs/demo --config archive.toml
+common-workflows archive status archive-job
+common-workflows viz archive-job
+common-workflows reconcile archive-job --apply
+```
+
+The job directory contains the standalone workflow's SQLite database and
+must stay on the submission host. Use a fresh shared directory visible at
+the same absolute path to both hosts. The source files and destination also
+need to be accessible to the archive worker. The worker needs an installed
+`common-workflows` package.
+
+The submission freezes the source attempt, output digests, archive settings
+and effective scheduler settings. A scheduler acknowledgement confirms
+submission. `archive status` verifies the publication once the workflow
+succeeds. Use ordinary reconciliation to collect terminal scheduler evidence,
+read the receipt and finish the workflow. Slurm errors, cancellations and
+missing evidence use the same diagnostics and recovery paths as other runs.
+
+### Inspect and verify a published archive
+
+Both commands accept a directory archive or gzip TAR archive and return JSON.
+They verify the manifest and contents independently of the source run.
+
+```sh
+common-workflows archive inspect archives/RUN_ID/STEP/ATTEMPT/default
+common-workflows archive verify archives/RUN_ID/STEP/ATTEMPT/default.tar.gz
+```
+
+Use the actual publication path printed by `archive create`. A missing,
+unsupported or corrupt archive returns a nonzero exit code. These checks can
+still be used after the source run directory has been removed.

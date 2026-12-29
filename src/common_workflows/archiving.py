@@ -477,3 +477,55 @@ def _publish(
                     return target
     _validate_profile(target, manifest, selected, profile)
     return target
+
+
+def inspect_archive(path: Path) -> dict[str, object]:
+    """Verify a self-contained archive without consulting its original run."""
+    import re
+
+    path = path.absolute()
+    _check_root(path)
+    if path.is_symlink():
+        raise ValueError("Archive cannot be a symbolic link")
+    compressed = not path.is_dir()
+    if compressed:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        try:
+            with tarfile.open(path, "r:gz") as archive:
+                member = archive.getmember("manifest.json")
+                if not member.isfile() or member.size > 16 * 1024 * 1024:
+                    raise ValueError("Invalid archive manifest")
+                stream = archive.extractfile(member)
+                assert stream is not None
+                manifest = stream.read()
+        except (tarfile.TarError, KeyError, EOFError) as exc:
+            raise ValueError("Unsupported or corrupt archive") from exc
+    else:
+        inventory = _within(path, Path("manifest.json"))
+        if not inventory.is_file() or inventory.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("Missing or invalid archive manifest")
+        manifest = inventory.read_bytes()
+    data = json.loads(manifest)
+    if not isinstance(data, dict) or data.get("version") != 1:
+        raise ValueError("Unsupported archive manifest version")
+    outputs = data.get("outputs")
+    if not isinstance(outputs, dict) or not outputs:
+        raise ValueError("Invalid archive outputs")
+    selected = {}
+    for name, digest in outputs.items():
+        relative = _relative(Path(name))
+        if (
+            str(relative) != name
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"(?:directory:)?[0-9a-f]{64}", digest)
+        ):
+            raise ValueError("Invalid archive path or digest")
+        selected[relative] = digest
+    _disjoint(list(selected))
+    if compressed:
+        profile = Archive(name="inspection", destination=path.parent)
+        _validate_tar(path, manifest, selected, profile)
+    else:
+        _validate(path, manifest, selected)
+    return {**data, "location": str(path), "format": "gzip" if compressed else "directory"}

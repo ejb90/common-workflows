@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import Connection
 
 from . import adoption, archiving, batch, controller, journal, retries, slurm
-from .engine import PENDING, TERMINAL
+from .engine import PENDING, TERMINAL, Steps
 from .files import _directory, _within, verify
 from .models import BashScheduler, Iterator, IteratorInput, Task
 from .reuse import prepare, publish
@@ -228,6 +228,23 @@ def _perform(db: Store, row: Row) -> None:
         _perform_claim(db, row)
 
 
+def _check_shared(db: Store, steps: Steps, address: str, task: Task) -> None:
+    """Revalidate earlier participants before staging and before accepting new outputs."""
+    previous = []
+    with db.read() as c:
+        for key, sibling in steps.items():
+            if key == address:
+                break
+            if isinstance(sibling, Task) and sibling.path == task.path:
+                saved = step_row(c, key)
+                if saved["state"] != "succeeded":
+                    raise ValueError(f"Shared directory task {key} did not succeed")
+                previous.append((key, sibling, saved))
+    for key, sibling, saved in previous:
+        if verify(sibling, db.workspace, saved["started_ns"]) != json.loads(saved["outputs"]):
+            raise ValueError(f"Shared directory outputs changed for {key}")
+
+
 def _perform_claim(db: Store, row: Row) -> None:
     a = row["address"]
     with db.read() as c:
@@ -269,6 +286,8 @@ def _perform_claim(db: Store, row: Row) -> None:
             assert isinstance(step, Task)
             _launch(db, row, step)
             return
+        if isinstance(step, Task) and step.share_with:
+            _check_shared(db, steps, a, step)
         if phase == "staging":
             if isinstance(step, Task) and step.archive_from:
                 batch.archive_request(db, step)

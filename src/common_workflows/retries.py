@@ -53,6 +53,10 @@ def select(db: Store, address: str, policy: Retry, current: Row) -> tuple[Task, 
         effective = db.execution(c)
     original = effective[address]
     assert isinstance(original, Task)
+    if original.share_with or any(
+        isinstance(step, Task) and step.share_with == address for step in effective.values()
+    ):
+        raise ValueError("Cannot retry a task in a shared directory, fork instead")
     task = retry_task(original, policy)
     _check_dependencies({**effective, address: task})
     requested = [item for item in policy.inputs or [] if isinstance(item, CheckpointInput)]

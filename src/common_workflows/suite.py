@@ -42,6 +42,8 @@ def _bind(
     if isinstance(step, Task) and step.archive_from and step.archive_from.startswith(source + "/"):
         # As with rebased inputs, this is a private copy of the template.
         object.__setattr__(step, "archive_from", target + step.archive_from[len(source) :])
+    if isinstance(step, Task) and step.share_with and step.share_with.startswith(source + "/"):
+        object.__setattr__(step, "share_with", target + step.share_with[len(source) :])
     if isinstance(step, Task) and step.archive_from is None and name is not None:
         # Trim one directory component per level from the task's absolute Bash PWD.
         exports = [
@@ -51,8 +53,14 @@ def _bind(
         step.commands[:0] = exports
         if step.retry and step.retry.commands:
             step.retry.commands[:0] = exports
+    paths = {child.address_key: child.path or Path(child.address_key) for child in step.children}
     for child in step.children:
-        levels = len((child.path or Path(child.address_key)).parts)
+        key = (
+            child.share_with.rpartition("/")[2]
+            if isinstance(child, Task) and child.share_with
+            else child.address_key
+        )
+        levels = len(paths.get(key, Path(key)).parts)
         _bind(child, source, target, name, depth + levels)
 
 

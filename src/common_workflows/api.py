@@ -14,7 +14,17 @@ from .archiving import archive_result as archive_result
 from .engine import TERMINAL, Steps, boundary
 from .files import _fingerprint, _within, copy_reused, verify
 from .local import drain
-from .models import Database, Iterator, IteratorInput, Retry, Task, Workflow, resolve, warnings_for
+from .models import (
+    Database,
+    Iterator,
+    IteratorInput,
+    Retry,
+    SharedStoreConfig,
+    Task,
+    Workflow,
+    resolve,
+    warnings_for,
+)
 from .reuse import prepare, published, repository
 from .specification import SpecificationMetadata
 from .store import Row, Store, record, rows, run_row, update, uses_slurm
@@ -258,9 +268,11 @@ def conduct(
             ):
                 raise ValueError("Fork outside the prior run directories")
     stores = {profile.destination for step in steps.values() for profile in step.archives}
-    for destination in stores | ({workflow.result_store} if workflow.result_store else set()):
+    location = workflow.result_store
+    store_path = location.root if isinstance(location, SharedStoreConfig) else location
+    for destination in stores | ({store_path} if isinstance(store_path, Path) else set()):
         root = destination.resolve()
-        label = "result_store" if destination == workflow.result_store else "archive destination"
+        label = "result_store" if destination == store_path else "archive destination"
         for base in (
             path,
             shared,

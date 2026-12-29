@@ -8,15 +8,22 @@ from sqlalchemy import Connection
 
 from .engine import Steps
 from .files import _copy, _directory, _fingerprint, _within, check_inputs, stage
-from .models import IteratorInput, Task, Workflow, _disjoint
-from .results import LocalResultStore, ResultStore, SimulationResult, artifact
+from .models import IteratorInput, RemoteStoreConfig, SharedStoreConfig, Task, Workflow, _disjoint
+from .results import LocalResultStore, ResultStore, SharedResultStore, SimulationResult, artifact
 from .store import Row, Store, run_row
 
 
 def repository(steps: Steps) -> ResultStore:
     root = next(iter(steps.values()))
     assert isinstance(root, Workflow) and root.result_store is not None
-    return LocalResultStore(root.result_store)
+    location = root.result_store
+    if isinstance(location, SharedStoreConfig):
+        return SharedResultStore(location.root, location.identity)
+    if isinstance(location, RemoteStoreConfig):
+        from .remote import RemoteResultStore
+
+        return RemoteResultStore(location.url)
+    return LocalResultStore(location)
 
 
 def published(c: Connection) -> dict[str, str]:

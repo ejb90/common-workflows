@@ -21,7 +21,10 @@ Supply both lists, using `[]` for an empty selection. The method raises
 on a missing or changed entry. `store.materialize(result_id, destination,
 inputs=["increment.txt"], artifacts=["checkpoint"])` copies those entries
 into a directory without replacing existing files. Both operations belong
-to the `ResultStore` protocol. The runner uses the local implementation.
+to the `ResultStore` protocol. The [root workflow setting](../concepts/results.md#choose-a-store)
+selects the implementation. For direct access, construct `LocalResultStore(root)`,
+`SharedResultStore(root, identity)` or `RemoteResultStore(url)`. The
+`archive-result` command still takes a filesystem directory.
 
 ::: common_workflows.Result
 
@@ -34,6 +37,10 @@ to the `ResultStore` protocol. The runner uses the local implementation.
 ::: common_workflows.ResultStore
 
 ::: common_workflows.LocalResultStore
+
+::: common_workflows.SharedResultStore
+
+::: common_workflows.RemoteResultStore
 
 ## Schedule an archive task
 

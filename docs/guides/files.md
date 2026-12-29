@@ -316,3 +316,67 @@ the archive inventory.
 
 See the [Python and YAML archive step](../examples/cookbook/runs/archive-step.md)
 and [Slurm worker requirements](slurm.md#run-an-archive-step-on-slurm).
+
+### Archive an existing successful attempt
+
+The [standalone archive command](../reference/cli/control.md#archive) copies
+verified outputs from an existing run. Use CLI options or an archive TOML,
+and preview with `--dry-run`. A Slurm profile can come from the same TOML
+or the main `common-workflows/config.toml` configuration.
+
+## Share a task directory
+
+Use `share_with` when a later command needs to run in the same directory
+as an earlier task. Give the full occurrence address of the owner, including
+the workflow key. Here both commands run in `work/study/prepare`.
+
+=== "Python"
+
+    ```python
+    from common_workflows import Output, Task, Workflow
+
+    workflow = Workflow(
+        name="study",
+        tasks=[
+            Task(name="prepare", commands=["echo ready > grid"], outputs=[Output(path="grid")]),
+            Task(
+                name="solve",
+                share_with="study/prepare",
+                commands=["cat grid > answer"],
+                outputs=[Output(path="answer")],
+            ),
+        ],
+    )
+    ```
+
+=== "YAML"
+
+    ```yaml
+    workflow:
+      name: study
+      tasks:
+        - name: prepare
+          commands: ["echo ready > grid"]
+          outputs: [{path: grid}]
+        - name: solve
+          share_with: study/prepare
+          commands: ["cat grid > answer"]
+          outputs: [{path: answer}]
+    ```
+
+The owner must be an earlier direct sibling in the same serial group.
+Nested groups work with the full address, such as `study/group/prepare`.
+Point every consumer directly at the owner and omit its own `path`.
+Each task keeps its own attempt and logs. Earlier participants must succeed
+and their declared outputs are rechecked before staging and during verification.
+
+Use distinct declared paths for every input and output across the group.
+Read earlier outputs directly. Keep them intact and declare everything needed
+by a fork, which restores verified files into a fresh workspace. Undeclared
+scratch files can persist in the original directory. Trusted Bash commands
+can change those files or damage prior outputs. Verification cannot undo writes.
+
+Sharing excludes linked inputs, input globs, checkpoint and restart settings,
+archive workers, iterator bodies and retries. Fork from the owner to rebuild
+the directory after a failure. For concurrent tasks use separate directories
+and stage the files each task needs.

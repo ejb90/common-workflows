@@ -608,6 +608,7 @@ class Retry(_Spec):
 
 
 class Task(Step):
+    share_with: str | None = None
     checkpoints: dict[Key, Output] = Field(default_factory=dict)
     retry: Retry | None = None
     commands: list[str] = Field(default_factory=list)
@@ -657,7 +658,7 @@ class Task(Step):
             fields.pop("archive", None)
         if not self.checkpoints:
             fields.pop("checkpoints", None)
-        for key in ("archive_from", "timeout", "result", "restart", "retry"):
+        for key in ("share_with", "archive_from", "timeout", "result", "restart", "retry"):
             if fields.get(key) is None:
                 fields.pop(key, None)
         return fields
@@ -743,16 +744,44 @@ class SlurmMediation(_Spec):
         return argv
 
 
+class SharedStoreConfig(_Spec):
+    backend: Literal["shared"]
+    root: PathValue
+    identity: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")
+
+    @field_validator("root")
+    @classmethod
+    def _root(cls, path: Path) -> Path:
+        if not path.name or ".." in path.parts or "\0" in str(path):
+            raise ValueError("expected a dedicated shared store directory")
+        return path.absolute()
+
+
+class RemoteStoreConfig(_Spec):
+    backend: Literal["remote"]
+    url: str
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value: str) -> str:
+        from .remote import validate_url
+
+        return validate_url(value)
+
+
+type StoreLocation = PathValue | SharedStoreConfig | RemoteStoreConfig
+
+
 class Workflow(Step):
     mediation: SlurmMediation | None = None
     database: Database | None = None
-    result_store: PathValue | None = None
+    result_store: StoreLocation | None = None
 
     @field_validator("result_store")
     @classmethod
-    def _store_path(cls, value: Path | None) -> Path | None:
-        if value is None:
-            return None
+    def _store_path(cls, value: StoreLocation | None) -> StoreLocation | None:
+        if not isinstance(value, Path):
+            return value
         if not value.name.strip() or value.name == ".." or "\0" in str(value):
             raise ValueError("expected a dedicated result_store directory")
         return value.absolute()
@@ -795,7 +824,8 @@ class Workflow(Step):
             if key in keys:
                 raise ValueError(f"duplicate step key {key!r} in {self.name!r}, set unique keys")
             keys.add(key)
-            destinations.append(child.path or Path(key))
+            if not isinstance(child, Task) or child.share_with is None:
+                destinations.append(child.path or Path(key))
         _disjoint(destinations)
         return self
 
@@ -1014,6 +1044,17 @@ def _definition(
     return root
 
 
+def _shared_contract(task: Task, address: str) -> list[Path]:
+    """A task sharing a directory must have a fixed, independent write set."""
+    if task.retry or task.restart or task.checkpoints or task.archive_from:
+        raise ValueError(
+            f"{address}: shared directories cannot use retry, restart, checkpoints or archive_from"
+        )
+    if any(item.glob or (isinstance(item, Input) and item.mode == "link") for item in task.inputs):
+        raise ValueError(f"{address}: shared directories require fixed, copied inputs")
+    return [item.destination for item in task.inputs] + [item.path for item in task.outputs]
+
+
 def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Task | Workflow]:
     """Index occurrences in preorder, resolving directories and scheduler inheritance.
 
@@ -1024,6 +1065,7 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
         raise ValueError("Iterator must be a child of a root Workflow")
     root = _definition(workflow)
     steps: dict[str, Task | Workflow] = {}
+    shared: dict[str, list[Path]] = {}
 
     implicit: list[str] = []
 
@@ -1033,6 +1075,24 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
         key = node.address_key
         address = prefix + key
         directory = base / (node.path or key)
+        if isinstance(node, Task) and node.share_with is not None:
+            owner = steps.get(node.share_with)
+            parent = steps[prefix[:-1]]
+            if (
+                not isinstance(parent, Workflow)
+                or parent.mode != "serial"
+                or not isinstance(owner, Task)
+                or node.share_with.rpartition("/")[0] != prefix[:-1]
+                or owner.share_with is not None
+            ):
+                raise ValueError(f"{address}: share_with requires an earlier serial sibling owner")
+            if node.path is not None:
+                raise ValueError(f"{address}: cannot specify both path and share_with")
+            assert owner.path is not None
+            directory = owner.path
+            if node.share_with not in shared:
+                shared[node.share_with] = _shared_contract(owner, node.share_with)
+            shared[node.share_with].extend(_shared_contract(node, address))
         scheduler = node.scheduler or inherited
         if isinstance(node, Task) and scheduler is None:
             implicit.append(address)
@@ -1056,6 +1116,8 @@ def resolve(workflow: Workflow, *, check_producers: bool = True) -> dict[str, Ta
         return occurrence
 
     visit(root, "", Path(), None)
+    for paths in shared.values():
+        _disjoint(paths)
     iterators = {a: step for a, step in steps.items() if isinstance(step, Iterator)}
     from .iteration import expand
     from .strategies import Candidate

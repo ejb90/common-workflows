@@ -38,7 +38,7 @@ cluster access. Detailed acceptance criteria follow.
 | 1 | Complete Gate 5 site acceptance, including signals and transfer jobs | Authorised target, account and partition |
 | 2 | Finish attempt binding for layered configuration | Freeze payloads before staging or submission |
 | 3 | Build the standalone archive utility and restore path | Existing verified archive formats |
-| 4 | Add shared task directories and further result stores | Ownership and publication contracts first |
+| 4 | Validate shared and remote stores on target infrastructure | Authorised filesystem and object endpoint |
 | 5 | Complete release compatibility checks and evaluate operational improvements | Installed wheel, Python matrix and site evidence |
 | 6 | Extend iterator strategies after the first release | Stable scalar and Slurm contracts |
 
@@ -129,17 +129,6 @@ Deliver this in phases so each phase has a usable, verified contract:
 
 ### 3. Additional result stores and archiving
 
-#### Additional storage backends
-
-- [ ] Implement a shared HPC filesystem backend behind `ResultStore`.
-  Verify publication visibility, concurrent publishers, mount identity,
-  permissions and recovery on an authorised filesystem.
-- [ ] Implement remote storage with verified downloads, conditional publication
-  and retry after interrupted transfers. Keep credentials out of snapshots
-  and preserve the same result IDs and relative artifact paths.
-- [ ] Evaluate read-only references separately. Keep verified private copies
-  for checkpoints and visualisation files that will be updated.
-
 #### Archiving
 
 Step archive profiles support [include and exclude globs](history/archives.md#filter-verified-outputs).
@@ -148,27 +137,14 @@ settings](history/archives.md#archive-format-and-metadata).
 
 #### Standalone archive utility
 
-- [ ] **Create and preview.** Add an archive CLI entry point for an existing
-  run's verified step attempt and preserve `archive-result` for stored results.
-  Share selection, compression and metadata settings with workflow profiles.
-  Add `--dry-run` to report selected and excluded paths, unmatched patterns,
-  destination, compression and requested metadata. Report empty selections
-  and conflicts. A dry run creates no archive or job and leaves the source
-  run and result store untouched.
-- [ ] **List, inspect and verify.** List archives for a run or result and show
-  provenance, relative paths, format and recorded digests. Support independent
-  verification of either archive format after the source run is gone. Provide
-  machine-readable output and distinct failure reporting for missing, corrupt
-  and unsupported archives.
-- [ ] **Submit an archive to Slurm.** Let the archive CLI select a named Slurm
-  scheduler profile from the workflow or layered configuration and submit the
-  archive as a standalone job. Reuse the scheduled archive worker and freeze
-  the source identity, digests, archive settings and effective scheduler
-  options before submission. Show the effective job options and destination
-  in `--dry-run` without calling Slurm. On submission, report the job ID and
-  provide a status path that distinguishes submission from verified archive
-  publication. Cover failure, cancellation and missing scheduler evidence
-  with simulated Slurm before an authorised cluster test.
+Standalone create, dry-run, inspect, verify and Slurm status commands are
+implemented with CLI options and TOML defaults. See
+[usage and verification](history/standalone-archives.md).
+
+- [ ] Add archive discovery and listing by source run or result.
+- [ ] Verify standalone job failure and cancellation on a target transfer
+  partition. Simulated execution and uncertain submissions are covered.
+
 - [ ] **Restore.** Restore all or selected paths into an explicit destination
   with a preview and clear collision handling. Verify checksums before making
   restored data visible. Reject unsafe paths, links and special files. Keep
@@ -190,11 +166,17 @@ Verify Python/YAML equivalence, local Bash and simulated Slurm behaviour,
 checksum failures, missing files, symlinks and unchanged historical runs.
 Keep real-cluster verification separate.
 
-### 4. Shared task directories
+### 4. Result store acceptance
 
-- [ ] Define stable occurrence references, ordering, ownership, staging and
-  cleanup. Reject concurrent writers and ambiguous references.
-- [ ] Test nested groups, conflicting paths, restart and fork behaviour.
+[Shared task directories](docs/guides/files.md) and [shared and remote result
+stores](docs/concepts/results.md) are implemented. See the [verification
+record](history/shared-storage.md) for local evidence and limitations.
+
+- [ ] Verify shared filesystem visibility, concurrent publication, mount
+  identity, permissions and recovery across hosts on an authorised mount.
+- [ ] Check conditional publication, interrupted transfers and immediate
+  read-back against the intended HTTPS service. Keep credentials outside
+  workflow definitions and snapshots.
 
 ## Gate 5 acceptance
 

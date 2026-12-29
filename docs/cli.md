@@ -44,4 +44,5 @@ or result ID also keep that value on its own line for easy capture.
 - [mediate](reference/cli/control.md#mediate){ #mediate }
 - [reconcile](reference/cli/control.md#reconcile){ #reconcile }
 - [cancel](reference/cli/control.md#cancel){ #cancel }
+- [archive](reference/cli/control.md#archive){ #archive }
 - [archive-result](reference/cli/control.md#archive-result){ #archive-result }

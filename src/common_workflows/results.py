@@ -197,6 +197,7 @@ class LocalResultStore:
             (tmp / "manifest.json").write_bytes(data)
             (tmp / "manifest.sha256").write_text(hashlib.sha256(data).hexdigest())
             try:
+                self._object(manifest.id)  # Recheck the mount after copying.
                 tmp.rename(obj)
             except OSError as exc:
                 if exc.errno not in {errno.EEXIST, errno.ENOTEMPTY}:
@@ -236,3 +237,27 @@ class LocalResultStore:
                 raise FileExistsError(f"Restart destination already exists: {target}")
         for source, item in selected:
             _transfer(source, destination, item)
+
+
+class SharedResultStore(LocalResultStore):
+    """Same-user shared filesystem with an independently provisioned identity marker."""
+
+    def __init__(self, root: Path, identity: str) -> None:
+        super().__init__(root)
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", identity) or ".." in self.root.parts:
+            raise ValueError("Invalid shared store identity or root")
+        self.identity = identity
+
+    def _object(self, result_id: str) -> Path:
+        obj = super()._object(result_id)
+        try:
+            marker = _read(self.root, ".store-id")
+        except OSError as exc:
+            raise ValueError("Shared store identity marker unavailable") from exc
+        if marker not in (self.identity.encode(), self.identity.encode() + b"\n"):
+            raise ValueError("Shared store identity mismatch")
+        return obj
+
+    def publish(self, manifest: SimulationResult, inputs: Path, outputs: Path) -> SimulationResult:
+        published = super().publish(manifest, inputs, outputs)
+        return self.verify(published.id)

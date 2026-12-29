@@ -3,10 +3,80 @@
 A result stores verified copies of selected files from a successful task. Use its
 ID to restore files into a later workflow.
 
-Set `result_store` on the root workflow to a dedicated local directory
-separate from the run directory, database and any shared work directory. Use the same store for producers
-and consumers. Relative store paths resolve from the invocation directory.
-Choose a location with enough space for copies of the selected files.
+Set `result_store` on the root workflow. Use the same store for producers
+and consumers. A plain directory path selects the local store. Keep filesystem
+stores separate from the run directory, database and Slurm work directory.
+Relative paths resolve from the invocation directory.
+
+## Choose a store
+
+The examples below show the root workflow setting for a shared filesystem.
+Provision the directory first and put the text `study-01` on a single line
+in `/project/results/.store-id`. Use a distinct identity for each store.
+
+=== "Python"
+
+    ```python
+    workflow = Workflow(
+        name="study",
+        tasks=[solve],
+        result_store={"backend": "shared", "root": "/project/results", "identity": "study-01"},
+    )
+    ```
+
+=== "YAML"
+
+    ```yaml
+    workflow:
+      name: study
+      tasks: [solve]
+      result_store:
+        backend: shared
+        root: /project/results
+        identity: study-01
+    ```
+
+The shared store checks the marker before access and again before publishing.
+A missing or changed marker blocks access. Use a trusted mount that supports
+atomic directory renames and the same user account across hosts. The marker
+guards against mount mistakes. It does not authenticate the filesystem.
+Verify permissions and publication visibility on your own mount before relying
+on it. SQLite stays on the submission host.
+
+For remote storage, replace the setting with an HTTPS object endpoint.
+
+=== "Python"
+
+    ```python
+    workflow = Workflow(
+        name="study",
+        tasks=[solve],
+        result_store={"backend": "remote", "url": "https://storage.example.org/study"},
+    )
+    ```
+
+=== "YAML"
+
+    ```yaml
+    workflow:
+      name: study
+      tasks: [solve]
+      result_store:
+        backend: remote
+        url: https://storage.example.org/study
+    ```
+
+Use a service that supports GET, conditional PUT with `If-None-Match: *`,
+and immediate read-back. The submission host uploads and verifies content
+before publishing the manifest. An interrupted transfer can leave unreferenced
+content. The client makes up to three attempts for transport failures,
+HTTP 408, 429 or server errors. Downloads use temporary disk space for all
+selected files and preserve relative paths and contents. POSIX ownership
+and permissions do not transfer.
+
+Keep secrets out of the endpoint because it appears in snapshots. URLs with
+user credentials, queries or fragments are rejected. Plain HTTP is restricted
+to loopback tests. The client does not follow redirects or supply login credentials.
 
 ## Choose what to publish
 
@@ -59,8 +129,8 @@ Checksums detect corruption but cannot establish who created a result.
 ## Publication and recovery
 
 The runner captures inputs under `result-inputs/<attempt>` inside the run
-directory before starting the task. The store prepares verified copies in
-a temporary directory and renames it to `objects/<id>`. Each object contains
+directory before starting the task. Filesystem stores prepare verified copies in
+a temporary directory and rename it to `objects/<id>`. Each object contains
 `manifest.json`, its checksum `manifest.sha256` and, when selected,
 `inputs/` and `artifacts/`. The result ID is the publishing attempt ID.
 Repeated publication verifies an identical existing result and rejects a
@@ -77,9 +147,5 @@ Resume and fork validate published results and selected restart files for
 the prerequisites they reuse. Forked steps retain the original result IDs.
 Keep the prior run available when you use `--prior`. A new simulation that
 uses only `restart.result` can read the store independently.
-
-This release uses a local filesystem. The versioned manifest stores relative
-paths and IDs separately from the store location. Shared filesystem and remote
-storage backends, compression and archive retention are future work.
 
 Attach [archives](archives.md) to steps when verified outputs need a separate durable copy.

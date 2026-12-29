@@ -146,7 +146,11 @@ def _inputs(
     _disjoint(destinations + [output.path for output in step.outputs])
     if step.children:
         directory = _directory(step, workspace)
-        children = [_directory(child, workspace).relative_to(directory) for child in step.children]
+        children = [
+            _directory(child, workspace).relative_to(directory)
+            for child in step.children
+            if not isinstance(child, Task) or child.share_with is None
+        ]
         _disjoint(destinations + children)
     return mapped
 
@@ -213,6 +217,13 @@ def stage(
 ) -> dict[str, str]:
     """Prepare the working directory. Linked inputs are read-only by convention."""
     directory = _directory(steps[address], workspace)
+    step = steps[address]
+    if isinstance(step, Task) and step.share_with is not None:
+        if not directory.is_dir():
+            raise ValueError(f"Missing shared directory: {directory}")
+        for output in step.outputs:
+            if _within(directory, output.path).exists():
+                raise ValueError(f"Shared output already exists: {output.path}")
     directory.mkdir(parents=True, exist_ok=True)
     inputs = _inputs(address, steps, workspace, checks)
     evidence = {}

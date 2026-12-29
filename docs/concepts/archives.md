@@ -66,3 +66,10 @@ run, step and attempt, and the selected artifact names, paths and checksums.
 The result store remains the source for restart and fork operations.
 
 See the [stored result example](../examples/cookbook/runs/archive.md#archive-by-result-id).
+
+## Archive after a run
+
+Use the [standalone archive CLI](../reference/cli/control.md#archive) to
+archive a successful step without changing its workflow definition. It
+supports a preview, CLI options, TOML defaults and independent Slurm jobs.
+The source attempt and checksums are frozen before submission.
