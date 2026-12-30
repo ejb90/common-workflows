@@ -454,7 +454,14 @@ def conduct(
                     "workflow": next(iter(steps.values())).model_dump(mode="json"),
                     "origins": origins,
                     **(
-                        {"cfg": metadata.cfg, "config_references": metadata.config_references}
+                        {
+                            "cfg": metadata.cfg,
+                            "config_references": metadata.config_references,
+                            "attempt_inputs": [
+                                {"name": name, "capture": "per_attempt", "status": "provisional"}
+                                for name in metadata.attempt_inputs
+                            ],
+                        }
                         if metadata.has_cfg
                         else {}
                     ),

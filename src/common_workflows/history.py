@@ -89,6 +89,7 @@ def _read(db: Store, step: str | None) -> dict[str, list[Row]]:
                     "ready_at": record.get("ready_at", 0),
                     "checkpoints": json.loads(record.get("checkpoints", "{}")),
                     "sources": json.loads(record.get("sources", "{}")),
+                    "binding": json.loads(record.get("binding", "{}")),
                     "commands": effective.commands,
                     "specification": effective.model_dump(mode="json"),
                     "workspace": str(workspace.absolute()),

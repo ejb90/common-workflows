@@ -20,6 +20,7 @@ from .engine import PENDING, TERMINAL, Steps
 from .files import _directory, _within, verify
 from .models import BashScheduler, Iterator, IteratorInput, Task
 from .reuse import prepare, publish
+from .specification import bind_attempt_commands
 from .store import Row, Store, now, observe, record, rows, run_row, status, step_row, update
 
 log = logging.getLogger(__name__)
@@ -286,9 +287,30 @@ def _perform_claim(db: Store, row: Row) -> None:
             assert isinstance(step, Task)
             _launch(db, row, step)
             return
-        if isinstance(step, Task) and step.share_with:
-            _check_shared(db, steps, a, step)
         if phase == "staging":
+            if isinstance(step, Task) and db.bound:
+                # The claim is already committed. Freeze the complete effective
+                # task before staging files or preparing any external work.
+                with db.read() as c:
+                    already_bound = c.exec_driver_sql(
+                        "SELECT bound FROM attempts WHERE attempt=?", (row["attempt"],)
+                    ).scalar_one()
+                if not already_bound:
+                    commands, binding = bind_attempt_commands(step.commands)
+                    step = Task.model_validate(
+                        {**step.model_dump(mode="json"), "commands": commands}
+                    )
+                    with db.write() as c:
+                        if not _current(c, a, row["attempt"], phase) or status(c) != "running":
+                            return
+                        c.exec_driver_sql(
+                            """UPDATE attempts SET specification=?, binding=?, bound=1
+                               WHERE attempt=? AND bound=0""",
+                            (step.model_dump_json(), json.dumps(binding), row["attempt"]),
+                        )
+                    steps = {**steps, a: step}
+            if isinstance(step, Task) and step.share_with:
+                _check_shared(db, steps, a, step)
             if isinstance(step, Task) and step.archive_from:
                 batch.archive_request(db, step)
             with db.read() as c:
@@ -331,6 +353,8 @@ def _perform_claim(db: Store, row: Row) -> None:
                     started_ns=time.time_ns(),
                 )
         else:
+            if isinstance(step, Task) and step.share_with:
+                _check_shared(db, steps, a, step)
             if isinstance(step, Iterator) and not controller.assess(db, row, step, steps):
                 return
             outputs = verify(step, db.workspace, row["started_ns"], checks)

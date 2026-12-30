@@ -64,6 +64,45 @@ Use `viz DIRECTORY --attempts` to inspect prior attempts alongside the
 current attempt. Pass an earlier ID to `diagnose DIRECTORY --attempt ID`
 to inspect that attempt's evidence before a [manual retry](control.md#retry).
 
+### Inspect attempt inputs
+
+The attempt history API returns the exact saved commands and captured input
+values for each execution of a task:
+
+```python
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import common_workflows as cw
+from common_workflows.history import attempts
+from common_workflows.specification import SpecificationMetadata
+
+with TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    spec = root / "workflow.yaml"
+    spec.write_text("""\
+cfg:
+  message: {$env: CW_MESSAGE, bind: attempt}
+workflow:
+  name: demo
+  tasks:
+    - name: total
+      commands: ["printf %s {{ cfg.message | shquote }} > answer.txt"]
+      outputs: [{path: answer.txt}]
+""")
+    os.environ["CW_MESSAGE"] = "hello"
+    metadata = SpecificationMetadata()
+    workflow, origins = cw.load_spec(spec, metadata=metadata)
+    run = cw.conduct(workflow, directory=root / "run", origins=origins, config=metadata)
+    for record in attempts(run.directory, "demo/total"):
+        print(record["attempt"], record["commands"], record["binding"])
+```
+
+`viz --attempts` shows attempt states; it does not print command inputs. Treat
+the history values as potentially sensitive, since they came from the
+submission host's environment.
+
 ### Select columns and filter steps
 
 In the paused run from [conduct](start.md#conduct), list the two successful tasks

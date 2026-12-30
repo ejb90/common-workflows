@@ -4,6 +4,20 @@ An `Archive` is a named copy of verified outputs. Attach one archive or a
 list of archives to a task or workflow. A profile can select particular
 declared outputs, or include all of them.
 
+## Choose how to create an archive
+
+| Source | Command or setting | When the copy runs |
+| --- | --- | --- |
+| A task's declared outputs | Set `archive` on the task or its workflow. | During output verification on the submission host. |
+| An earlier task in the same run | Add a task with `archive_from`. | When that task is admitted, using its own scheduler. |
+| A successful task in an existing run | Use `archive create`. | On the submission host or in a standalone Slurm job. |
+| A published result | Use `archive-result RESULT_ID`. | In the calling process, using the result store. |
+
+An archive preserves a copy. The run and result store remain the sources for
+workflow recovery and result ID restarts.
+
+## Archive during output verification
+
 ```python
 from pathlib import Path
 
@@ -40,8 +54,8 @@ reconciliation. Conflicting contents are left in place and reported.
 YAML defines reusable profiles in a top-level `archives` mapping and names
 them on a step with `archive: backup` or `archive: [summary, backup]`.
 
-See the [archive guide](../guides/files.md#archive-outputs) for details and
-[the Python and YAML example](../examples/cookbook/runs/archive.md).
+See the [archive guide](../guides/files.md#archive-outputs) for selection,
+permissions and filters, and the [Python and YAML example](../examples/cookbook/runs/archive.md).
 
 ## Schedule an archive step
 
@@ -73,3 +87,21 @@ Use the [standalone archive CLI](../reference/cli/control.md#archive) to
 archive a successful step without changing its workflow definition. It
 supports a preview, CLI options, TOML defaults and independent Slurm jobs.
 The source attempt and checksums are frozen before submission.
+
+For a successful run at `runs/demo`, preview and create a gzip archive of
+`demo/total`. Use the path returned by `create` for the subsequent checks:
+
+```sh
+common-workflows archive create runs/demo --step demo/total \
+  --destination archives --name total --compression gzip --dry-run
+common-workflows archive create runs/demo --step demo/total \
+  --destination archives --name total --compression gzip
+common-workflows archive inspect archives/RUN_ID/demo/total/ATTEMPT/total.tar.gz
+common-workflows archive verify archives/RUN_ID/demo/total/ATTEMPT/total.tar.gz
+```
+
+Replace `RUN_ID` and `ATTEMPT` with the values reported by `create`. Both
+`inspect` and `verify` check the published data against its manifest and print
+the inventory. Both work after the source run is removed. A missing or changed file fails
+verification. For a scheduled copy, [reconcile the standalone run](../reference/cli/control.md#submit-a-standalone-archive-to-slurm)
+before checking publication.

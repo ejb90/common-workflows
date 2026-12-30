@@ -101,7 +101,11 @@ def snapshot(
             "workflow": workflow.model_dump(mode="json"),
             "origins": origins,
             **(
-                {"cfg": config.cfg, "config_references": config.config_references}
+                {
+                    "cfg": config.cfg,
+                    "config_references": config.config_references,
+                    "attempt_inputs": config.attempt_inputs,
+                }
                 if config is not None and config.has_cfg
                 else {}
             ),
@@ -235,6 +239,7 @@ class Store:
         self.shared = shared
         self.diagnostics = create
         self.multiple = create
+        self.bound = create
         self.locator = self.directory / ".database.json"
         db = database or self.directory / "run.sqlite"
         expected_id = None
@@ -283,6 +288,10 @@ class Store:
                     c.exec_driver_sql(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts'"
                     ).first()
+                )
+                self.bound = self.multiple and any(
+                    field[1] == "bound"
+                    for field in c.exec_driver_sql("PRAGMA table_info(attempts)")
                 )
                 self.diagnostics = bool(
                     c.exec_driver_sql(

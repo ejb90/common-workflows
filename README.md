@@ -25,6 +25,12 @@ The answer is `13`. Two parallel tasks calculate squares, then a final task adds
 
 [Quickstart](https://ejb90.github.io/common-workflows/quickstart/) · [Concepts](https://ejb90.github.io/common-workflows/concepts/) · [Examples](https://ejb90.github.io/common-workflows/examples/cookbook/) · [Reference](https://ejb90.github.io/common-workflows/reference/) · [Contributing](docs/contributing.md)
 
+The [configuration example](docs/examples/cookbook/configuration.md) shows
+equivalent Python and YAML definitions with selectable settings files.
+The [archive guide](docs/concepts/archives.md) covers publication, inspection
+and restoration. The [Slurm testing guide](docs/guides/slurm-testing.md)
+separates simulated checks, isolated container tests and site acceptance.
+
 ## Licence
 
 No licence is currently declared.

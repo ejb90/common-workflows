@@ -51,7 +51,10 @@ def select(db: Store, address: str, policy: Retry, current: Row) -> tuple[Task, 
     """Select one coherent generation. Never mix dumps from different attempts."""
     with db.read() as c:
         effective = db.execution(c)
-    original = effective[address]
+    # A bound attempt holds its rendered commands in attempts.specification.
+    # Select the next generation from the run's template so new attempt inputs
+    # can be captured without changing the previous attempt's frozen payload.
+    original = db.steps[address] if db.bound else effective[address]
     assert isinstance(original, Task)
     if original.share_with or any(
         isinstance(step, Task) and step.share_with == address for step in effective.values()

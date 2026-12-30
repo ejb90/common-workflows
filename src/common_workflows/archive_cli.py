@@ -112,5 +112,40 @@ def verify(path: Path) -> None:
     click.echo(json.dumps(archiving.inspect_archive(path), indent=2))
 
 
+@archive.command("list")
+@click.argument("root", type=click.Path(path_type=Path, exists=True, file_okay=False))
+@click.option("--run-id", help="Show archives from this source run.")
+@click.option("--result-id", help="Show archives from this result.")
+def list_archives(root: Path, run_id: str | None, result_id: str | None) -> None:
+    """Discover and verify archives below a destination root."""
+    click.echo(
+        json.dumps(archiving.discover_archives(root, run_id=run_id, result_id=result_id), indent=2)
+    )
+
+
+@archive.command("restore")
+@click.argument("path", type=click.Path(path_type=Path, exists=True))
+@click.argument("destination", type=click.Path(path_type=Path))
+@click.option("--path", "paths", multiple=True, help="Restore this archived path. Repeatable.")
+@click.option("--dry-run", is_flag=True, help="Verify and preview without writing.")
+@click.option("--restore-metadata", is_flag=True, help="Apply archived modes and ownership.")
+def restore(
+    path: Path, destination: Path, paths: tuple[str, ...], dry_run: bool, restore_metadata: bool
+) -> None:
+    """Restore verified outputs into a new destination directory."""
+    click.echo(
+        json.dumps(
+            archiving.restore_archive(
+                path,
+                destination,
+                paths=paths,
+                dry_run=dry_run,
+                restore_metadata=restore_metadata,
+            ),
+            indent=2,
+        )
+    )
+
+
 def register(main: click.Group) -> None:
     main.add_command(archive)

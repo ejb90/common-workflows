@@ -1,6 +1,17 @@
 # Testing Slurm
 
-## Run the same workflows on three backends
+Use three levels of evidence. Keep their results separate: a simulated client
+checks decisions without a scheduler; the Docker cluster checks real Slurm
+commands in an isolated environment; an authorised site test checks the target
+filesystem, accounting and policy.
+
+| Level | Command | What it establishes |
+| --- | --- | --- |
+| Local Bash and simulated Slurm | `uv run --locked pytest -v tests/test_workflows.py` | Workflow decisions and file contracts. |
+| Isolated Slurm | `bash integration/slurm/run.sh` | Submission, arrays, receipts, accounting, cancellation and timeout in Docker. |
+| Authorised site | Follow the [Slurm pilot](slurm.md). | Mounts, credentials, partitions and scheduler behaviour on the target cluster. |
+
+## Run local and isolated checks
 
 Run these commands from the checkout root. The first runs the shared suite twice with local Bash and simulated Slurm. The second runs the same scenarios on a fresh Docker Slurm installation plus scheduler-specific checks. Only the second requires Docker.
 
@@ -19,6 +30,10 @@ bash integration/slurm/run.sh -k 'parallel or recovery' -x
 ```
 
 Read the backend in each test name, for example `test_serial_file_handoff[slurm]`. Pytest prints each outcome and a final summary. Use `-x` to stop on the first failure and `-s` to see reconciliation reports. The full Docker run includes a real timeout and can take several minutes.
+
+The isolated container is a functional test, not site acceptance. It cannot
+establish visibility across a production mount or accounting behaviour under
+the target site's configuration.
 
 ## Keep Slurm running while editing
 
@@ -69,3 +84,9 @@ bash integration/slurm/dev.sh down
 ## Add a scenario
 
 Add a test in `tests/test_workflows.py` using the `backend` fixture. Leave the workflow scheduler unset so the fixture can select it. Use `backend.run(workflow)` to wait for success, `expected="failed"` or `expected="paused"` for other outcomes, and `backend.work()` for the working tree. Use `backend.submit(workflow)` when you need to inspect an active run. Keep checks specific to the isolated scheduler in `tests/slurm_checks.py` and deterministic scheduler fault injection in `tests/test_slurm_runs.py`.
+
+For a regression that depends on scheduler timing, record the task address,
+attempt ID, job ID, frozen array map, receipt and `sacct` observation. Check
+the receipt and terminal scheduler state separately: submission alone cannot
+establish task success. A missing record remains unresolved until an operator
+investigates it.

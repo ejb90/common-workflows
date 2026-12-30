@@ -205,6 +205,6 @@ def test_database_settings_and_revision(tmp_path):
         assert c.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
         assert (
             c.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-            == "iterations_5"
+            == "attempt_binding_6"
         )
         assert c.exec_driver_sql("PRAGMA integrity_check").scalar_one() == "ok"

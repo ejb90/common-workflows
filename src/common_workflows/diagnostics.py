@@ -445,7 +445,10 @@ def diagnose(
     for addr, record in records.items():
         record.requested_wallclock_seconds = (
             record.request.get("wallclock")
-            if current[addr].get("specification")
+            # Before attempt binding, a saved specification signalled a retry
+            # override. New runs also save the first attempt's frozen payload;
+            # its serialised Slurm profile has lost the unrounded request.
+            if current[addr].get("specification") and (not db.bound or record.attempt_number > 1)
             else snapshot.get("requested_seconds", {}).get(addr)
         )
     _causes(db, records, run["status"])

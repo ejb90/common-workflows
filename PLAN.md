@@ -26,6 +26,9 @@ The [CLI presentation update](history/cli-presentation.md) uses Rich Click
 throughout the command tree.
 The documentation groups concepts and recipes by topic, with separate
 Python, YAML and CLI references. The README provides a single local demo.
+Layered specification configuration supports structural values, explicit
+run inputs and attempt-bound Bash command inputs. See the
+[phase 3 contract and local evidence](history/configuration-phase-3.md).
 
 ## Delivery priorities
 
@@ -36,11 +39,10 @@ cluster access. Detailed acceptance criteria follow.
 | Priority | Work | Dependency |
 | --- | --- | --- |
 | 1 | Complete Gate 5 site acceptance, including signals and transfer jobs | Authorised target, account and partition |
-| 2 | Finish attempt binding for layered configuration | Freeze payloads before staging or submission |
-| 3 | Build the standalone archive utility and restore path | Existing verified archive formats |
-| 4 | Validate shared and remote stores on target infrastructure | Authorised filesystem and object endpoint |
-| 5 | Complete release compatibility checks and evaluate operational improvements | Installed wheel, Python matrix and site evidence |
-| 6 | Extend iterator strategies after the first release | Stable scalar and Slurm contracts |
+| 2 | Extend archive integration and lifecycle controls | Existing verified archive formats |
+| 3 | Validate shared and remote stores on target infrastructure | Authorised filesystem and object endpoint |
+| 4 | Complete release compatibility checks and evaluate operational improvements | Installed wheel, Python matrix and site evidence |
+| 5 | Extend iterator strategies after the first release | Stable scalar and Slurm contracts |
 
 General Gate 4 expansion and PostgreSQL remain deferred. Site checks may run
 in parallel with implementation once authorisation is available.
@@ -53,81 +55,7 @@ in parallel with implementation once authorisation is available.
   authorised partition. Measure startup delay and assess allocation deadlines
   when calculating the payload budget.
 
-### 2. Layered specification configuration and interpolation
-
-Add reusable configuration values to YAML specifications. A workflow file and
-files containing only settings must all use the existing ordered YAML layer
-mechanism; no separate config-file option is needed. For example,
-`conduct workflow.yaml quick.yaml` and `conduct workflow.yaml fidelity.yaml`
-select different values for the same workflow.
-
-Deliver this in phases so each phase has a usable, verified contract:
-
-1. **Structural configuration — implemented.** Merge `cfg` layers and render a
-   restricted scalar-reference language at load time. Preserve scalar type,
-   field and config-leaf file origins, and existing relative-path behaviour.
-   Reject unresolved markers before a run or preview. YAML-only and
-   Python-base specs use the same renderer. Values are fixed for the run. See
-   [phase 1 evidence](history/configuration-phase-1.md).
-2. **Explicit inputs and preview — implemented.** Named `{$env: NAME}` values
-   are captured on the submission host at load time. Dry runs and run snapshots
-   include the effective `cfg` and field-to-config-key references. Existing
-   `load_spec` calls and JSON fields remain compatible. See
-   [phase 2 evidence](history/configuration-phase-2.md).
-3. **Attempt binding.** Permit only selected task-local fields to be rebound
-   after a committed claim. Persist the exact per-attempt payload before staging
-   or submission. Retry, reconciliation and mediation consume that frozen
-   payload. Add recovery and cancellation tests before enabling this phase.
-4. **Integrated verification.** Check local and simulated Slurm execution,
-   Python/YAML equivalence, docs, the Python version matrix and the installed
-   wheel. Keep real-cluster work separate and authorised.
-
-#### Define the contract
-
-- [ ] Separate structural binding from attempt binding. Resolve values that
-  determine the workflow tree, scheduler profile, admission policy, output
-  contract or run database before creating the run snapshot. Resolve permitted
-  task-local values, starting with Bash commands, separately for each attempt
-  after its claim and before staging or script generation. Freeze the resulting
-  payload and the effective values for that attempt before external effects.
-  The `mediate` command consumes a receipt after Bash exits; it must use the
-  frozen attempt, never render again or read current configuration.
-- [ ] Define which additional task-local fields can safely bind per attempt,
-  including input sources and working paths, without changing dependencies,
-  output verification or Slurm array grouping. Reject late placeholders in
-  unsupported fields with a clear error. Keep the workflow snapshot and legacy
-  read, resume and recovery paths valid.
-
-#### Inputs, provenance and compatibility
-
-- [ ] Capture task-local named environment inputs once per attempt on the
-  submission host, after the claim. Never defer substitution to compute nodes.
-  Keep the selected YAML profile files fixed for a run. If profile re-reading
-  is supported, make it opt-in and constrain changes to late-bound fields.
-  A changed file must never silently change structure or frozen attempts.
-- [ ] Keep `--python FILE:OBJECT` as an optional base definition without
-  re-executing the Python file during attempt binding.
-- [ ] Save exact rendered commands and dynamic inputs with each attempt, so
-  retry, reconciliation and mediation use the same values. Make `--dry-run`
-  show a provisional payload, clearly marking values that will be recaptured
-  per attempt. Keep legacy read, resume and recovery paths valid.
-
-#### Verification and delivery
-
-- [ ] Add loader and CLI regression tests for structural versus late-bound
-  fields, nested workflows, suites and parameter spaces.
-- [ ] Test two attempts with changed explicit environment inputs: each uses its
-  own frozen payload, while duplicate callbacks and recovery do not recapture
-  or re-render it. Verify cancellation and interrupted preparation cannot
-  launch a payload without a committed attempt claim and frozen values.
-- [ ] Verify dry runs, local execution and simulated Slurm scripts use the same
-  rendered values; no live scheduler is required. Test Bash quoting with actual
-  temporary-directory scripts. Compare equivalent Python and YAML definitions.
-- [ ] Document environment limitations and provisional attempt payloads once
-  implemented. Run the Python 3.12–3.14 nox matrix and a wheel installation
-  check for the final change.
-
-### 3. Additional result stores and archiving
+### 2. Additional result stores and archiving
 
 #### Archiving
 
@@ -137,19 +65,12 @@ settings](history/archives.md#archive-format-and-metadata).
 
 #### Standalone archive utility
 
-Standalone create, dry-run, inspect, verify and Slurm status commands are
-implemented with CLI options and TOML defaults. See
+Standalone create, dry-run, inspect, verify, discovery, listing, restore and
+Slurm status commands are implemented with CLI options and TOML defaults. See
 [usage and verification](history/standalone-archives.md).
 
-- [ ] Add archive discovery and listing by source run or result.
 - [ ] Verify standalone job failure and cancellation on a target transfer
   partition. Simulated execution and uncertain submissions are covered.
-
-- [ ] **Restore.** Restore all or selected paths into an explicit destination
-  with a preview and clear collision handling. Verify checksums before making
-  restored data visible. Reject unsafe paths, links and special files. Keep
-  archived owner, group and permission restoration opt-in. Test interrupted
-  restores, conflicts, corruption and round trips from both formats.
 
 #### Archive integration and lifecycle
 
@@ -166,7 +87,7 @@ Verify Python/YAML equivalence, local Bash and simulated Slurm behaviour,
 checksum failures, missing files, symlinks and unchanged historical runs.
 Keep real-cluster verification separate.
 
-### 4. Result store acceptance
+### 3. Result store acceptance
 
 [Shared task directories](docs/guides/files.md) and [shared and remote result
 stores](docs/concepts/results.md) are implemented. See the [verification

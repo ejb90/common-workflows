@@ -265,3 +265,48 @@ common-workflows archive verify archives/RUN_ID/STEP/ATTEMPT/default.tar.gz
 Use the actual publication path printed by `archive create`. A missing,
 unsupported or corrupt archive returns a nonzero exit code. These checks can
 still be used after the source run directory has been removed.
+
+### Find published archives
+
+List archives beneath a destination root. Filter by source run ID or result
+ID when several producers share the same root:
+
+```sh
+common-workflows archive list archives
+common-workflows archive list archives --run-id RUN_ID
+common-workflows archive list archives --result-id RESULT_ID
+```
+
+The command reads the published archive inventory. Use the returned archive
+path with `inspect`, `verify` or `restore`.
+
+### Restore an archive
+
+Restore into a new destination. Preview the selection before writing files:
+
+```sh
+common-workflows archive restore archives/RUN_ID/demo/total/ATTEMPT/total.tar.gz \
+  restored-total --dry-run
+common-workflows archive restore archives/RUN_ID/demo/total/ATTEMPT/total.tar.gz \
+  restored-total
+```
+
+Replace the archive path with a path returned by `archive create` or
+`archive list`. The destination must not already exist. To restore selected
+paths, repeat `--path` with paths relative to the archive's `files/` tree:
+
+```sh
+common-workflows archive restore archives/RUN_ID/demo/total/ATTEMPT/total.tar.gz \
+  restored-answer --path answer.txt --dry-run
+common-workflows archive restore archives/RUN_ID/demo/total/ATTEMPT/total.tar.gz \
+  restored-answer --path answer.txt
+```
+
+For a directory output named `frames`, `--path frames/one` selects an
+individual file or subdirectory. A preview returns the selected relative
+paths in its JSON `selected` list.
+
+The command verifies the complete archive before publishing the destination.
+It rejects unsafe paths, links and special files. Owner, group and permission
+restoration is optional; add `--restore-metadata` only when the archived
+metadata is appropriate for the destination host.

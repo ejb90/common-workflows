@@ -150,11 +150,55 @@ cfg:
   message: {$env: CW_MESSAGE}
 ```
 
-All references and named environment inputs are captured when the
-specification loads. A retry or resume uses the saved specification and does
-not reread settings files or recapture environment values. Substituted values
-can appear in previews, scripts and saved run data; do not use this facility
-for secrets. Per-attempt rebinding is planned separately.
+By default, named environment inputs are captured when the specification
+loads. A retry or resume uses the saved specification and does not reread
+settings files or recapture those values. Substituted values can appear in
+previews, scripts and saved run data; do not use this facility for secrets.
+
+### Bind a command value per attempt
+
+Set `bind: attempt` on a named environment input when each execution of a
+task must capture its own value. A late-bound value may be referenced directly
+in Bash `commands` only. Save this example as `workflow.yaml`:
+
+```yaml
+cfg:
+  message: {$env: CW_MESSAGE, bind: attempt}
+workflow:
+  name: report
+  tasks:
+    - name: summarize
+      commands: ["echo {{ cfg.message | shquote }} > message.txt"]
+      outputs: [{path: message.txt}]
+```
+
+Set `CW_MESSAGE` on the submission host before `conduct`. The runner captures
+the value after it commits the attempt claim and freezes the exact rendered
+task before staging inputs or launching a command. A retry creates a new
+attempt and captures the variable again. Reconciliation and callbacks use the
+frozen task; they do not reread the variable or settings files.
+
+```sh
+CW_MESSAGE=first uv run --locked common-workflows conduct workflow.yaml --dry-run
+CW_MESSAGE=first uv run --locked common-workflows conduct workflow.yaml --directory runs/first
+```
+
+In a dry run, `{{attempt:CW_MESSAGE:shquote}}` stands for the value that will
+be captured at execution. The JSON `attempt_inputs` list reports the variable
+name, `capture: per_attempt` and `status: provisional`. Preview cannot show a
+final command because the attempt has not been claimed. The saved run
+snapshot records the input names; each attempt stores its own rendered task and
+captured values. The Python attempt history exposes the saved `commands` and
+`binding` for inspection (see [inspect a run](../reference/cli/inspect.md#inspect-attempt-inputs)).
+
+Attempt binding cannot change the workflow tree, scheduler, input paths,
+working paths, output checks or other structural fields. Indirect references
+through another `cfg` key are also rejected. Use ordinary load-time values
+for those fields. The loader reports unsupported late references before a
+run or preview begins. Compute nodes receive the rendered command and need no
+access to `CW_MESSAGE`. With `--python FILE:OBJECT`, the Python definition is
+loaded as the base and YAML layers are applied once. Attempt binding does not
+execute the Python file again.
 
 ## Reuse a definition
 

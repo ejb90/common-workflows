@@ -23,7 +23,16 @@ references. A `cfg` value may read one named environment variable with
 The JSON preview adds `cfg` for the effective values and `config_references`
 to map rendered fields to their `cfg` keys; the saved run snapshot records
 the same data. See [configuration values](../../examples/yaml.md#configuration-values)
-for quoting and path rules. There is no per-attempt rebinding.
+for quoting and path rules.
+
+For a command value that changes between task attempts, use
+`{$env: NAME, bind: attempt}` and reference it directly in `commands`.
+The dry-run command contains a `{{attempt:NAME}}` marker, or
+`{{attempt:NAME:shquote}}` when shell quoting is requested. The
+`attempt_inputs` list marks the input as provisional. The submission host
+captures it after claiming an attempt and saves the rendered task before
+staging or submission. A retry captures a new value; recovery uses the saved
+one. See [bind a command value per attempt](../../examples/yaml.md#bind-a-command-value-per-attempt).
 
 | Argument or option | Effect |
 | --- | --- |

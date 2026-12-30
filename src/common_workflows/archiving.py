@@ -4,14 +4,17 @@ import gzip
 import hashlib
 import json
 import os
+import shutil
 import stat
+import sys
 import tarfile
 import zlib
 from collections.abc import Sequence
+from ctypes import CDLL, c_char_p, c_int, c_uint, get_errno
 from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Literal, cast
 
 from .files import _copy, _fingerprint, _within
 from .models import Archive, ArchiveMetadata, _disjoint, _key, _relative
@@ -529,3 +532,193 @@ def inspect_archive(path: Path) -> dict[str, object]:
     else:
         _validate(path, manifest, selected)
     return {**data, "location": str(path), "format": "gzip" if compressed else "directory"}
+
+
+def discover_archives(
+    root: Path, *, run_id: str | None = None, result_id: str | None = None
+) -> list[dict[str, object]]:
+    """Find and verify published archives below a destination root."""
+    _check_root(root)
+    if not root.is_dir() or root.is_symlink():
+        raise ValueError(f"Expected archive root directory: {root}")
+    directories = {
+        path.parent for path in root.rglob("manifest.json") if (path.parent / "files").is_dir()
+    }
+    candidates = {
+        path
+        for path in directories
+        if not any(path != other and path.is_relative_to(other) for other in directories)
+    }
+    candidates.update(
+        path
+        for path in root.rglob("*.tar.gz")
+        if not any(path.is_relative_to(directory) for directory in candidates)
+    )
+    reports: list[dict[str, object]] = []
+    for path in sorted(candidates):
+        report = inspect_archive(path)
+        if run_id is not None and report.get("run_id") != run_id:
+            continue
+        if result_id is not None and report.get("result_id") != result_id:
+            continue
+        reports.append(report)
+    return reports
+
+
+def _restore_copy(source: Path, target: Path, metadata: list[tuple[Path, int, int, int]]) -> None:
+    """Copy only regular files and directories into a private staging tree."""
+    info = source.lstat()
+    if stat.S_ISDIR(info.st_mode):
+        target.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for child in source.iterdir():
+            _restore_copy(child, target / child.name, metadata)
+    elif stat.S_ISREG(info.st_mode):
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with source.open("rb") as stream, target.open("xb") as output:
+            shutil.copyfileobj(stream, output)
+    else:
+        raise ValueError(f"Unsafe archive entry: {source}")
+    metadata.append((target, stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid))
+
+
+def _rename_new_directory(source: Path, destination: Path) -> None:
+    """Publish a staged directory atomically without replacing an empty rival."""
+    libc = CDLL(None, use_errno=True)
+    old, new = os.fsencode(source), os.fsencode(destination)
+    if sys.platform == "darwin":
+        # sys/stdio.h defines RENAME_EXCL.
+        rename = libc.renamex_np
+        rename.argtypes = (c_char_p, c_char_p, c_uint)
+        result = rename(old, new, 0x00000004)
+    elif sys.platform.startswith("linux"):
+        # linux/fs.h defines RENAME_NOREPLACE; fcntl.h defines AT_FDCWD.
+        rename = libc.renameat2
+        rename.argtypes = (c_int, c_char_p, c_int, c_char_p, c_uint)
+        result = rename(-100, old, -100, new, 1)
+    else:
+        raise OSError(f"Atomic no-clobber directory rename is unavailable on {sys.platform}")
+    if result:
+        error = get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
+def restore_archive(
+    path: Path,
+    destination: Path,
+    *,
+    paths: Sequence[Path | str] = (),
+    dry_run: bool = False,
+    restore_metadata: bool = False,
+) -> dict[str, object]:
+    """Verify an archive, stage selected outputs and publish an absent destination."""
+    report = inspect_archive(path)
+    inventory = {
+        Path(name): digest for name, digest in cast(dict[str, str], report["outputs"]).items()
+    }
+    requested = [_relative(Path(item)) for item in paths]
+    if requested:
+        missing = [
+            item
+            for item in requested
+            if not any(
+                key == item or key.is_relative_to(item) or item.is_relative_to(key)
+                for key in inventory
+            )
+        ]
+        if missing:
+            raise ValueError(f"Paths absent from archive: {', '.join(map(str, missing))}")
+        if report["format"] == "directory":
+            absent = [item for item in requested if not _within(path / "files", item).exists()]
+        else:
+            with tarfile.open(path, "r:gz") as archive:
+                names = {member.name for member in archive}
+            absent = [item for item in requested if str(Path("files") / item) not in names]
+        if absent:
+            raise ValueError(f"Paths absent from archive: {', '.join(map(str, absent))}")
+        selected = [
+            item
+            for item in sorted(set(requested), key=lambda value: len(value.parts))
+            if not any(item != parent and item.is_relative_to(parent) for parent in requested)
+        ]
+    else:
+        selected = list(inventory)
+    _check_root(destination)
+    if report["format"] == "directory" and destination.absolute().is_relative_to(path.absolute()):
+        raise ValueError("Restore destination overlaps the archive")
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"Restore destination already exists: {destination}")
+    preview: dict[str, object] = {
+        "archive": str(path),
+        "destination": str(destination),
+        "selected": [str(key) for key in selected],
+        "restore_metadata": restore_metadata,
+    }
+    if dry_run:
+        return {"status": "preview", **preview}
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".cw-restore-", dir=destination.parent) as temporary:
+        staged = Path(temporary) / "files"
+        staged.mkdir(mode=0o700)
+        metadata: list[tuple[Path, int, int, int]] = []
+        if report["format"] == "directory":
+            for relative in inventory:
+                _restore_copy(_within(path / "files", relative), staged / relative, metadata)
+        else:
+            with tarfile.open(path, "r:gz") as archive:
+                for member in archive:
+                    name = _relative(Path(member.name))
+                    if name == Path("manifest.json") and member.isfile():
+                        continue
+                    if name == Path("files") and member.isdir():
+                        continue
+                    if not name.is_relative_to("files"):
+                        raise ValueError(f"Unexpected archive member: {member.name}")
+                    relative = name.relative_to("files")
+                    if not any(
+                        relative == key
+                        or relative.is_relative_to(key)
+                        or key.is_relative_to(relative)
+                        for key in inventory
+                    ):
+                        raise ValueError(f"Unexpected archive member: {member.name}")
+                    target = _within(staged, relative)
+                    if member.isdir():
+                        target.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    elif member.isfile():
+                        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        stream = archive.extractfile(member)
+                        assert stream is not None
+                        with stream, target.open("xb") as output:
+                            shutil.copyfileobj(stream, output)
+                    else:
+                        raise ValueError(f"Unsafe archive member: {member.name}")
+                    metadata.append((target, member.mode, member.uid, member.gid))
+        _verify(staged, inventory)
+        if restore_metadata:
+            for target, mode, uid, gid in sorted(
+                metadata, key=lambda item: len(item[0].parts), reverse=True
+            ):
+                _set_metadata(target, (mode, uid, gid))
+        if requested:
+            selection = Path(temporary) / "selection"
+            selection.mkdir(mode=0o700)
+            parent_metadata: dict[Path, tuple[int, int, int]] = {}
+            for relative in selected:
+                source = _within(staged, relative)
+                target = _within(selection, relative)
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if restore_metadata:
+                    parent = relative.parent
+                    while parent != Path("."):
+                        parent_metadata[parent] = _file_metadata(_within(staged, parent))
+                        parent = parent.parent
+                source.rename(target)
+            for parent, settings in sorted(
+                parent_metadata.items(), key=lambda item: len(item[0].parts), reverse=True
+            ):
+                _set_metadata(_within(selection, parent), settings)
+            staged = selection
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f"Restore destination already exists: {destination}")
+        _rename_new_directory(staged, destination)
+    return {"status": "restored", **preview}

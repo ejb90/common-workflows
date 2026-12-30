@@ -31,6 +31,31 @@ _TAG = "tag:yaml.org,2002:"
 _REFERENCE = re.compile(r"^cfg(?:\.[A-Za-z_][A-Za-z_0-9-]*)+$")
 _TOKEN = re.compile(r"\{\{\{\{|\}\}\}\}|\{\{.*?\}\}", re.DOTALL)
 _MAX_RENDERED = 1_000_000
+_ATTEMPT = re.compile(r"\{\{attempt:([A-Za-z_][A-Za-z_0-9]*)(:shquote)?\}\}")
+
+
+@dataclass(frozen=True)
+class _AttemptInput:
+    name: str
+
+
+def bind_attempt_commands(commands: list[str]) -> tuple[list[str], dict[str, str]]:
+    """Capture named inputs once, on the submission host, for one claimed attempt."""
+    names = {match.group(1) for command in commands for match in _ATTEMPT.finditer(command)}
+    values: dict[str, str] = {}
+    for name in sorted(names):
+        if name not in os.environ:
+            raise ValueError(f"attempt environment variable {name!r} is unset")
+        value = os.environ[name]
+        if len(value) > _MAX_RENDERED or "\0" in value:
+            raise ValueError(f"invalid attempt environment value for {name!r}")
+        values[name] = value
+
+    def substitute(match: re.Match[str]) -> str:
+        value = values[match.group(1)]
+        return shlex.quote(value) if match.group(2) else value
+
+    return [_ATTEMPT.sub(substitute, command) for command in commands], values
 
 
 class SuiteFilters(TypedDict, total=False):
@@ -45,6 +70,7 @@ class SpecificationMetadata:
     cfg: Mapping = dataclass_field(default_factory=dict)
     config_references: dict[str, list[str]] = dataclass_field(default_factory=dict)
     has_cfg: bool = False
+    attempt_inputs: list[str] = dataclass_field(default_factory=list)
 
 
 def _mapping(value: object, where: str) -> Mapping:
@@ -233,6 +259,12 @@ def _interpolate(
         value = config(tuple(pieces[0].split(".")[1:]), depth + 1, parts)
         if parts[:1] != ("cfg",):
             metadata.config_references.setdefault(_origin_key(parts), []).append(pieces[0])
+        if isinstance(value, _AttemptInput):
+            if "commands" not in parts or parts[:1] == ("cfg",):
+                raise fail(
+                    parts, "attempt-bound environment references are supported only in commands"
+                )
+            return f"{{{{attempt:{value.name}{':shquote' if len(pieces) == 2 else ''}}}}}", False
         if len(pieces) == 2:
             if "commands" not in parts:
                 raise fail(parts, "shquote is supported only in commands")
@@ -254,6 +286,11 @@ def _interpolate(
             fragments.append(gap)
             token = match.group()
             if token == "{{{{":
+                # The rendered attempt marker is reserved for cfg references.
+                # An escaped literal with the same spelling must not acquire
+                # environment input semantics when the attempt is bound.
+                if _ATTEMPT.match(value, match.start() + 2):
+                    raise fail(parts, "escaped attempt marker is reserved")
                 fragments.append("{{")
             elif token == "}}}}":
                 fragments.append("}}")
@@ -284,16 +321,28 @@ def _interpolate(
             ]
         if isinstance(value, dict):
             if parts[:1] == ("cfg",) and "$env" in value:
-                if len(value) != 1 or not isinstance(value["$env"], str):
-                    raise fail(parts, "environment value must contain only $env: NAME")
+                late = value.get("bind") == "attempt"
+                if value.keys() != ({"$env", "bind"} if late else {"$env"}) or not isinstance(
+                    value["$env"], str
+                ):
+                    raise fail(
+                        parts,
+                        "environment value must contain $env: NAME and optional bind: attempt",
+                    )
                 name = value["$env"]
                 if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
                     raise fail(parts, "invalid environment variable name")
+                if late:
+                    if name not in metadata.attempt_inputs:
+                        metadata.attempt_inputs.append(name)
+                    return _AttemptInput(name)
                 if name not in os.environ:
                     raise fail(parts, f"environment variable {name!r} is unset")
                 captured = os.environ[name]
                 if len(captured) > _MAX_RENDERED:
                     raise fail(parts, "environment value exceeds size limit")
+                if _ATTEMPT.search(captured):
+                    raise fail(parts, "environment value contains a reserved attempt marker")
                 return captured
             return {key: render(item, (*parts, key), depth + 1) for key, item in value.items()}
         return value
@@ -301,7 +350,17 @@ def _interpolate(
     for key in cfg:
         config((key,), 0)
     metadata.has_cfg = "cfg" in data
-    metadata.cfg = {key: resolved[(key,)] for key in cfg}
+
+    def describe(value: Any) -> Any:
+        if isinstance(value, _AttemptInput):
+            return {"$env": value.name, "bind": "attempt"}
+        if isinstance(value, dict):
+            return {key: describe(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [describe(item) for item in value]
+        return value
+
+    metadata.cfg = {key: describe(resolved[(key,)]) for key in cfg}
     result = {key: render(value, (key,), 0) for key, value in data.items() if key != "cfg"}
 
     def rebase(raw: Any, value: Any, parts: tuple[str, ...]) -> Any:
@@ -559,6 +618,7 @@ def load_spec(
     details.cfg = {}
     details.config_references = {}
     details.has_cfg = False
+    details.attempt_inputs = []
     return _expand(
         _interpolate(data, origins, details), suite_filters, origins, python_path
     ), origins
