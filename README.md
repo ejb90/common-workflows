@@ -1,6 +1,6 @@
 # common-workflows
 
-[![Tests and coverage](https://github.com/ejb90/common-workflows/actions/workflows/ci.yml/badge.svg)](https://github.com/ejb90/common-workflows/actions/workflows/ci.yml)
+[![Tests and coverage](https://github.com/ejb90/common-workflows/actions/workflows/test.yml/badge.svg)](https://github.com/ejb90/common-workflows/actions/workflows/test.yml)
 [![Documentation](https://github.com/ejb90/common-workflows/actions/workflows/pages.yml/badge.svg)](https://ejb90.github.io/common-workflows/)
 
 Define nested serial and parallel Bash workflows in Python or YAML. Each run keeps its working files, logs, and execution history so you can inspect failures and recover work.
@@ -33,4 +33,4 @@ separates simulated checks, isolated container tests and site acceptance.
 
 ## Licence
 
-No licence is currently declared.
+[MIT licence](LICENSE.md).

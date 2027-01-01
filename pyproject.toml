@@ -3,6 +3,8 @@ name = "common-workflows"
 version = "0.1.0"
 description = "Nested Bash workflows with local execution and Slurm jobs and arrays"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE.md"]
 requires-python = ">=3.12"
 dependencies = [
   "alembic>=1.14",
