@@ -5,7 +5,7 @@
 
 Define nested serial and parallel Bash workflows in Python or YAML. Each run keeps its working files, logs, and execution history so you can inspect failures and recover work.
 
-The experimental Slurm backend has passed isolated single-node tests and awaits site validation.
+The Slurm backend runs tasks as jobs or arrays and supports production workflows. It has passed simulated and isolated single-node Slurm tests. Validate shared storage, accounting and site policies on your target cluster before using it there.
 
 ## Try it locally
 

@@ -1,11 +1,11 @@
-# Slurm pilot
+# Run on Slurm
 
 Submit independent tasks as a Slurm array, then combine their results in a separate job. The submission host stores the workflow state in SQLite. Compute nodes run Bash and publish files. Advance the workflow manually with `reconcile --apply` or enable [automatic mediation](#automatic-mediation) before submission.
 
 ![Local and Slurm execution return evidence to mediation](../diagrams/scheduler.svg)
 
-!!! warning "Pilot status"
-    The adapter has passed isolated single-node Slurm tests. Validation on an authorised site partition remains open. Preview the example offline first. Before submitting, confirm the site's allocation rules, accounting access and shared paths with a small test partition. Only run trusted commands.
+!!! note "Site validation"
+    The Slurm backend supports production workflows and has passed simulated and isolated single-node Slurm tests. Before using it on a target cluster, validate allocation rules, accounting access and shared paths on an authorised test partition. Preview the example offline first. Only run trusted commands.
 
 ## Test locally with Docker
 

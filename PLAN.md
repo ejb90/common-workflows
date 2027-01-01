@@ -13,8 +13,9 @@ diagnostics, visualization controls, [verified local results](history/simulation
 by result ID](history/archives.md) are implemented.
 [Retry recovery checks](history/retries.md#concurrent-recovery-and-cancellation)
 cover manual retries under parallel stop policies, cancelled delays, stale
-callbacks and competing launchers. Gate 5 has passed simulated and isolated
-single-node Slurm testing.
+callbacks and competing launchers. Slurm jobs and arrays are supported for
+production workflows. Gate 5 has passed simulated and isolated single-node
+Slurm testing; acceptance on a target site remains open.
 [Automatic Slurm mediation](docs/guides/slurm.md#automatic-mediation) is opt-in.
 The callback and one-shot worker passed [simulated tests](history/slurm-mediation.md).
 Explicit [lost acknowledgement recovery](history/slurm-adoption.md) uses the

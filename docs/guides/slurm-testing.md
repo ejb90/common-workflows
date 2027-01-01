@@ -9,7 +9,7 @@ filesystem, accounting and policy.
 | --- | --- | --- |
 | Local Bash and simulated Slurm | `uv run --locked pytest -v tests/test_workflows.py` | Workflow decisions and file contracts. |
 | Isolated Slurm | `bash integration/slurm/run.sh` | Submission, arrays, receipts, accounting, cancellation and timeout in Docker. |
-| Authorised site | Follow the [Slurm pilot](slurm.md). | Mounts, credentials, partitions and scheduler behaviour on the target cluster. |
+| Authorised site | Follow the [Slurm guide](slurm.md). | Mounts, credentials, partitions and scheduler behaviour on the target cluster. |
 
 ## Run local and isolated checks
 

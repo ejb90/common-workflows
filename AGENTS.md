@@ -1,6 +1,6 @@
 # Working on common-workflows
 
-This repository implements a Python 3.12–3.14 workflow runner. Read `PLAN.md` for remaining work and acceptance criteria, and `README.md` for current usage. Gate 5 is a Slurm pilot. PostgreSQL and Gate 4 dynamic expansion are deferred. Keep simulated and real-cluster results separate.
+This repository implements a Python 3.12–3.14 workflow runner. Read `PLAN.md` for remaining work and acceptance criteria, and `README.md` for current usage. Gate 5 supports production Slurm jobs and arrays; site acceptance remains open. PostgreSQL and Gate 4 dynamic expansion are deferred. Keep simulated and real-cluster results separate.
 
 ## Plan maintenance
 

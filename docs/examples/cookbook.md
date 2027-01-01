@@ -72,7 +72,7 @@ local analysis inside an iterator.
 [Preview a Slurm array](cookbook/slurm/arrays.md) and see how ready
 siblings share a submission with a fixed index map.
 
-Use the [Slurm pilot guide](../guides/slurm.md) to prepare a shared workspace,
+Use the [Slurm guide](../guides/slurm.md) to prepare a shared workspace,
 submit jobs and inspect scheduler evidence.
 
 <a id="run-history-and-recovery"></a>

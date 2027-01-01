@@ -2,7 +2,7 @@
 
 A scheduler profile selects how a task executes. The nearest explicit profile
 is inherited by descendants. Local tasks use Bash; Slurm tasks use the
-experimental Slurm adapter.
+Slurm backend.
 
 ![Local execution and Slurm submission return evidence to mediation](../diagrams/scheduler.svg)
 
@@ -15,8 +15,9 @@ evidence, a zero exit receipt and passing output checks. Missing evidence
 leaves the attempt unresolved. Compatible ready siblings of one parallel
 parent can share an array with a frozen index map.
 
-The [Slurm pilot guide](../guides/slurm.md) covers the directory layout,
-resource settings and reconciliation. Live cluster acceptance remains open.
+The [Slurm guide](../guides/slurm.md) covers the directory layout,
+resource settings and reconciliation. Validate site-specific behaviour on
+the target cluster before use.
 
 ## Arrays
 
@@ -31,5 +32,5 @@ successful task still requires terminal scheduler evidence, its own zero exit
 receipt and passing output checks.
 
 The [array example](../examples/cookbook/slurm/arrays.md) resolves a workflow
-and shows an offline YAML and Python preview. The [pilot guide](../guides/slurm.md)
+and shows an offline YAML and Python preview. The [Slurm guide](../guides/slurm.md)
 covers submissions and reconciliation.

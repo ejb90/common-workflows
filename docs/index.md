@@ -9,6 +9,6 @@ Define Bash workflows in Python or YAML. Run tasks in order, run independent cas
 
 The local launcher runs Bash processes on Linux or macOS and records execution in SQLite on local disk. Keep the launcher running until the workflow finishes or pauses. If it stops unexpectedly, use the [recovery guide](guides/recovery.md) to see what completed.
 
-The experimental [Slurm backend](guides/slurm.md) submits jobs and arrays from one host. Compute nodes exchange files through shared storage. It has passed isolated single-node tests and awaits site validation.
+The [Slurm backend](guides/slurm.md) supports production workflows with jobs and arrays submitted from one host. Compute nodes exchange files through shared storage. Simulated and isolated single-node Slurm tests cover the backend; validate shared storage, accounting and site policies on your target cluster before using it there.
 
 Run trusted specifications. Workflow commands execute with your permissions.

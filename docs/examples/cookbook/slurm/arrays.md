@@ -76,4 +76,4 @@ uv run --locked common-workflows conduct array-preview.yaml --dry-run --compact
 The array holds independent tasks under one parallel parent. A serial parent,
 different scheduler profile, or different resource request creates a separate
 submission. See [Slurm arrays](../../../concepts/schedulers.md#arrays) and
-the [Slurm pilot guide](../../../guides/slurm.md).
+the [Slurm guide](../../../guides/slurm.md).
